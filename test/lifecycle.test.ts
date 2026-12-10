@@ -172,6 +172,14 @@ test('a console turn and the desktop record of it are one turn, attachments or a
   const { composerText } = await import('../src/server/codex-bridge.js');
   assert.equal(composerText(codexWrote), 'do question 1\n\nthen 2 ~ & more\n\n附件 hw2.pdf：/tmp/hw2.pdf\n');
   assert.equal(composerText('run `a\\|b` then\\\n```\nx \\\\\n```\nC:\\\\dir \\q'), 'run `a\\|b` then\n```\nx \\\\\n```\nC:\\dir \\q');
+  // A bare address the person typed is written down as a link to itself, and the desktop shows the address.
+  const address = 'https://mail.example.edu/mail/inbox/id/AAQkAGY1%3D', asked = `${address}\n\nwhy am I signed out again?`;
+  const codexLinked = `[${address}](${address})\\\n\\\nwhy am I signed out again?\n`;
+  assert.equal(promptStarts(codexLinked, asked, 200), true);
+  assert.equal(promptStarts(`[${address}](${address})`, address, 60), true, 'a new chat is found by its preview');
+  assert.equal(sameTurn({ id: 'n', userPrompt: codexLinked, timestamp: '2026-11-16T06:11:01Z' }, { ...run, userPrompt: asked }), true);
+  assert.equal(composerText(codexLinked), `${asked}\n`);
+  assert.equal(composerText('see [the guide](https://example.com/guide)'), 'see [the guide](https://example.com/guide)', 'a link to somewhere else is the person\'s own');
   // The page: the followed turn stays, once, and shows the message as the desktop wrote it.
   const store = createStore();
   store.apply(bridgeEvent('run.started', { turn: fake<RunTurn>({ ...run, status: 'running', messages: [], activities: [], artifacts: [], approvals: [] }) }, { turnId: 'local' }));

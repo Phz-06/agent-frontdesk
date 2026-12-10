@@ -331,10 +331,11 @@ test('Codex: with no router to ask (a desktop build without one, or no window on
 test('Codex: a new chat is started on the desktop\'s New chat page, in the project the console picked', async () => {
   const { bridge } = fakeCodex();
   const listed: object[][] = [[{ id: 'old' }], [{ id: 'old' }, { id: 'new', preview: 'plan a trip', cwd: '/work/trips' }]];
-  let reads = 0;
+  let reads = 0; const turns: object[] = [];
+  bridge.followMs = 5;
   bridge.send = async (method, params) => {
     if (method === 'thread/list') return { result: { data: listed[Math.min(reads++, 1)] } };
-    if (method === 'thread/read') return { result: { thread: { id: get(params, 'threadId'), path: '/x', turns: [] } } };
+    if (method === 'thread/read') return { result: { thread: { id: get(params, 'threadId'), path: '/x', turns } } };
     return { result: {} };
   };
   bridge.listProjects = async () => [{ id: 'p', name: 'trips', cwd: '/work/trips' }];
@@ -343,7 +344,12 @@ test('Codex: a new chat is started on the desktop\'s New chat page, in the proje
   const session = await bridge.create({ prompt: 'plan a trip', cwd: '/work/trips', model: 'gpt-b' });
   assert.deepEqual(session, { id: 'new', cwd: '/work/trips', started: true });
   assert.deepEqual(asked[0], [['new', 'trips'], { input: 'plan a trip', settings: { model: 'GPT-B' } }]);
-  bridge.observe('new').emit('interrupt');
+  // The new chat's first turn is this message's, however the desktop's composer wrote it down.
+  turns.push({ id: 't1', status: 'inProgress', items: [{ id: 'u', type: 'userMessage', content: [{ type: 'text', text: 'Plan *a* trip, as the composer put it' }] }] });
+  const started = bridge.observe('new');
+  for (let i = 0; i < 100 && !started.turnId; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(started.turnId, 't1');
+  started.emit('interrupt'); turns.length = 0;
   await assert.rejects(bridge.create({ prompt: 'x', cwd: '/elsewhere' }), err => errorField(err, 'status') === 409 && /不是 Codex 桌面版里的项目/.test(String(errorField(err, 'message'))));
   asked.length = 0; listed[1] = [{ id: 'old' }, { id: 'loose', preview: 'hi' }]; reads = 0;
   await bridge.create({ prompt: 'hi' });

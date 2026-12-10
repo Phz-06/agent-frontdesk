@@ -532,6 +532,19 @@ test('Claude: without the desktop app nothing is sent, and the page is told why;
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('Claude: a slash command the person sent starts a turn, shown as they typed it', () => {
+  const skill = human('c1', '<command-message>pstack:setup</command-message>\n<command-name>/pstack:setup</command-name>');
+  const withArgs = human('c2', '<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>the last commit</command-args>');
+  const body = human('c1b', 'Base directory for this skill: /skills/setup\n\n# Setup', { isMeta: true, origin: undefined });
+  assert.equal(isHumanPrompt(skill), true);
+  const turns = buildTurns([skill, body, say('a1', 'Set up.'), withArgs, say('a2', 'Reviewed.')], 'sess');
+  assert.deepEqual(turns.map(turn => [turn.userPrompt, turn.assistantReply]), [['/pstack:setup', 'Set up.'], ['/review the last commit', 'Reviewed.']]);
+  // A command the CLI answers itself (no person's origin on it) is still not a turn.
+  const local = human('c3', '<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>', { turnOrigin: undefined, origin: undefined });
+  assert.equal(isHumanPrompt(local), false);
+  assert.equal(isHumanPrompt(human('c4', '<local-command-stdout>Set model to opus</local-command-stdout>', { turnOrigin: undefined, origin: undefined })), false);
+});
+
 test('Claude: a message the desktop prefixed with system reminders still starts a turn', () => {
   const reminder = { type: 'text', text: '<system-reminder>\nLinked sessions now: …\n</system-reminder>' };
   const typed = human('u1', '实测停止', { message: { role: 'user', content: [reminder, { type: 'text', text: '实测停止' }] } });
