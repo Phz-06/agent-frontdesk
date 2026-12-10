@@ -143,8 +143,18 @@ const progressNote = (record: unknown, block: unknown): string => get(block, 'ty
 // What the person typed: the desktop may put system reminders (linked-session notes and the
 // like) in front of it, in the same message, so drop those parts instead of the whole message.
 const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
-const typedText = (content: unknown): string => (typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter((block: unknown) => get(block, 'type') === 'text').map((block: unknown) => asText(get(block, 'text') || '')) : [])
-  .map(said => said.replace(REMINDER, '').trim()).filter(said => said && !INJECTED.test(said)).join('\n');
+// A slash command is recorded as tags: what was typed is its name and whatever followed it.
+const commandTyped = (said: string): string => {
+  const name = /<command-name>([\s\S]*?)<\/command-name>/.exec(said)?.[1]?.trim();
+  return name ? `${name} ${/<command-args>([\s\S]*?)<\/command-args>/.exec(said)?.[1]?.trim() ?? ''}`.trim() : said;
+};
+// `command`: a slash command in it counts as typed (see typedOf).
+const typedText = (content: unknown, command = false): string => (typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter((block: unknown) => get(block, 'type') === 'text').map((block: unknown) => asText(get(block, 'text') || '')) : [])
+  .map(said => said.replace(REMINDER, '').trim()).map(said => command ? commandTyped(said) : said).filter(said => said && !INJECTED.test(said)).join('\n');
+// What the person typed in a record of theirs. A slash command they sent (a skill's, a plugin's)
+// is theirs like any message, and the record's origin says so; one the CLI answers itself
+// (/model, /context) is written without that origin and is nobody's message.
+const typedOf = (record: unknown): string => typedText(get(record, 'message', 'content'), get(record, 'origin', 'kind') === 'human');
 // A turn starts only with what a person typed (in the desktop app or sent through the SDK).
 function isHumanPrompt(record: unknown): boolean {
   if (get(record, 'type') !== 'user' || get(record, 'isMeta') || get(record, 'isSidechain') || get(record, 'isCompactSummary') || get(record, 'isVisibleInTranscriptOnly')) return false;
@@ -154,7 +164,7 @@ function isHumanPrompt(record: unknown): boolean {
   if (kind && kind !== 'human') return false;
   const content = get(record, 'message', 'content');
   if (Array.isArray(content) && content.some((block: unknown) => get(block, 'type') === 'tool_result')) return false;
-  const typed = typedText(content);
+  const typed = typedOf(record);
   const hasImage = Array.isArray(content) && content.some((block: unknown) => get(block, 'type') === 'image');
   if (typed) return true;
   return hasImage && !INJECTED.test(textOf(content).replace(REMINDER, '').trim());
@@ -251,7 +261,7 @@ function buildTurns(records: readonly unknown[], sessionId: string): UnifiedTurn
       close('completed', 'next_turn', get(record, 'timestamp'));
       const id = uuid || randomUUID();
       const userImages = (uuid && imagesOf(sessionId, uuid, content)) || [];
-      const prompt = promptText(typedText(content));
+      const prompt = promptText(typedOf(record));
       turn = new UnifiedTurn({ id, userPrompt: prompt || (userImages.length ? '' : '（图片）'), userImages: userImages.map(image => ({ ...image, alt: '你发送的图片' })), timestamp: timeOf(get(record, 'timestamp')), status: 'unknown' });
       turns.push(turn);
       continue;
@@ -1102,7 +1112,7 @@ class ClaudeBridge {
     run.finish = finish;
     // How the desktop's latest reply ended ('tool_use': mid-step, see desktopRunning).
     let position = offset, partial = '', polls = 0, lastStop: unknown = this.parse(id)?.lastStop, edgedBefore = false;
-    const ours = (record: unknown) => promptStarts(message, typedText(get(record, 'message', 'content')), 200);
+    const ours = (record: unknown) => promptStarts(message, typedOf(record), 200);
     const timer = run.timer = setInterval(() => {
       if (run.finished) { clearInterval(timer); return; }
       polls++;
@@ -1126,7 +1136,7 @@ class ClaudeBridge {
             }
             if (isHumanPrompt(record)) {
               // A message sent into this turn from here (steer) continues it; any other prompt ends it.
-              const typed = typedText(get(record, 'message', 'content')), index = (run.steers || []).findIndex(steered => promptStarts(steered, typed, 200));
+              const typed = typedOf(record), index = (run.steers || []).findIndex(steered => promptStarts(steered, typed, 200));
               if (index >= 0) { run.steers?.splice(index, 1); continue; }
               finish('completed'); return;
             }
@@ -1192,7 +1202,7 @@ class ClaudeBridge {
     if (!result.ok && result.code === 'fullscreen') { drop(); throw Object.assign(new Error(result.error || '前台的程序独占全屏'), { fallback: 'queue' }); }
     if (!result.ok) { drop(); throw Object.assign(new Error(result.error || '没能由 Claude 桌面版插话'), { status: 409 }); }
     // Confirmed once the desktop records it: queued (enqueue) or already put in (a prompt).
-    const seen = await this.waitForRecord(route.file, offset, record => (get(record, 'type') === 'queue-operation' && get(record, 'operation') === 'enqueue') || (isHumanPrompt(record) && promptStarts(message, typedText(get(record, 'message', 'content')), 200)), result['queued'] === true ? Math.min(1500, this.steerConfirmMs) : this.steerConfirmMs);
+    const seen = await this.waitForRecord(route.file, offset, record => (get(record, 'type') === 'queue-operation' && get(record, 'operation') === 'enqueue') || (isHumanPrompt(record) && promptStarts(message, typedOf(record), 200)), result['queued'] === true ? Math.min(1500, this.steerConfirmMs) : this.steerConfirmMs);
     // Still in the desktop's own queue (the helper saw its "Send now"): the desktop has it, and puts it in
     // at the turn's next step; the run's follow takes its prompt as part of this turn then.
     if (!seen && result['queued'] !== true) { drop(); throw Object.assign(new Error('Claude 桌面版没有收到这条插话'), { status: 409 }); }
