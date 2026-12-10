@@ -13,7 +13,7 @@ import EventEmitter from 'node:events';
 import { CodexLifecycle, resolveCodexTurn } from './services/codex-lifecycle.js';
 import { changesOf, questionCard } from './core/presentation.js';
 import { withAttachments } from './core/attachments.js';
-import { characterReferences, promptStarts } from '../shared/turn-match.js';
+import { characterReferences, promptStarts, selfLinks } from '../shared/turn-match.js';
 import * as codexDesktop from './codex-desktop.js';
 import type { CodexDesktopIpc, CodexInput, DesktopRequest, ThreadSettings } from './codex-desktop.js';
 import { DesktopAutomation, throughFullscreen, FULLSCREEN_EVERY_MS, FULLSCREEN_HOLD_MS, type DesktopFlags, type HelperResult } from './core/desktop-automation.js';
@@ -81,10 +81,11 @@ const REPLY_MS = 150;
 // type and an id; anything else is not an item.
 // Codex's composer keeps a message in its Markdown and the desktop shows it rendered; the console's
 // bubble is plain text, so what rendering takes away goes here too: a line break written as `\` and
-// a newline, a backslash before punctuation, character references. Code keeps its text as written.
+// a newline, a backslash before punctuation, character references, the link an address was made
+// into. Code keeps its text as written.
 function composerText(markdown: string): string {
   return markdown.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((part, index) => index % 2 ? part
-    : characterReferences(part.replace(/\\(\n|[!-/:-@[-`{-~])/g, '$1'))).join('');
+    : selfLinks(characterReferences(part.replace(/\\(\n|[!-/:-@[-`{-~])/g, '$1')))).join('');
 }
 const itemOf = (value: unknown): EngineItem | null => isBag(value) ? { ...value, type: text(value['type']), id: text(value['id']) } : null;
 
@@ -613,7 +614,7 @@ class CodexBridge extends EventEmitter {
     const id = text(get(thread, 'id'));
     const emitter = new CodexRun();
     this.starts.set(id, emitter);
-    this.follow(id, { prompt: message, known: new Set(), emitter });
+    this.follow(id, { known: new Set(), emitter });
     return { id, cwd: text(get(thread, 'cwd') || input.cwd || ''), started: true };
   }
   // The chat the desktop just made: a thread that was not listed before, opened with this message.
@@ -757,11 +758,12 @@ class CodexBridge extends EventEmitter {
     return openLink(`codex://threads/wake/${threadId}`).catch((err: unknown) => { throw Object.assign(new Error('没能唤起 Codex 桌面版来处理这条消息'), { cause: err }); });
   }
   // Follows the desktop's record of the thread: the first turn not in `known` that carries this
-  // message, item by item, until the record says how it ended. The record has a reply only once it
+  // message, item by item, until the record says how it ended. A new chat's first turn is its
+  // message's whatever the composer made of the text, so create() names no `prompt`. The record has a reply only once it
   // is whole; while it is being written, its text so far is taken from the window that owns the
   // thread (see codex-desktop.ts watch), as that window draws it.
   // `paused`: queued after a stopped turn, where the desktop may hold it (startTurn).
-  follow(threadId: string, { prompt, known, emitter, paused = false }: { prompt: string; known: ReadonlySet<unknown>; emitter: CodexRun; paused?: boolean }): void {
+  follow(threadId: string, { prompt, known, emitter, paused = false }: { prompt?: string; known: ReadonlySet<unknown>; emitter: CodexRun; paused?: boolean }): void {
     const seen = new Map<string, string>(), started = Date.now();
     let polling = false, warned = false;
     const writing = this.followReplies(emitter, id => seen.has(id));
@@ -772,11 +774,11 @@ class CodexBridge extends EventEmitter {
       polling = true;
       try {
         const thread = await this.readThread(threadId, true);
-        const turn = list(get(thread, 'turns')).find(candidate => !known.has(get(candidate, 'id')) && list(get(candidate, 'items')).some(item => {
+        const turn = list(get(thread, 'turns')).find(candidate => !known.has(get(candidate, 'id')) && (prompt === undefined || list(get(candidate, 'items')).some(item => {
           if (get(item, 'type') !== 'userMessage') return false;
           // The desktop writes the message down in its composer's Markdown (shared/turn-match.ts).
           return promptStarts(list(get(item, 'content')).map(part => text(get(part, 'text'))).join('\n'), prompt, 200);
-        }));
+        })));
         if (!turn) {
           if (!warned && Date.now() - started > 20000) {
             warned = true;

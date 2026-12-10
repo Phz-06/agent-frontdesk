@@ -21,14 +21,18 @@ export function characterReferences(value: string): string {
     .replace(/&#([0-9]{1,7});/g, (whole, dec: string) => reference(whole, Number(dec)))
     .replace(/&(amp|lt|gt|quot|apos|nbsp);/g, (_whole, name: string) => NAMED[name] ?? '');
 }
+/** Text with each Markdown link to its own address (`[https://a.b](https://a.b)`) as the address alone. */
+export function selfLinks(value: string): string {
+  return value.replace(/\[([^\]\s]+)\]\(\1\)/g, '$1');
+}
 /**
  * A message as the console and a desktop's record can both be compared by. A desktop composer may
- * keep what it was given in its own Markdown (Codex writes a line break as `\` and a newline, and
- * escapes punctuation and spaces), so backslashes, character references and how much white space
- * there is are left out of the comparison.
+ * keep what it was given in its own Markdown (Codex writes a line break as `\` and a newline,
+ * escapes punctuation and spaces, and makes a bare address a link to itself), so backslashes,
+ * character references, such links and how much white space there is are left out of the comparison.
  */
 export function promptKey(message: string | null | undefined): string {
-  return characterReferences(String(message ?? '')).replace(/\\/g, '').replace(/\s+/g, ' ').trim();
+  return selfLinks(characterReferences(String(message ?? '')).replace(/\\/g, '')).replace(/\s+/g, ' ').trim();
 }
 /** Whether message `whole` begins with message `start` (only its first `limit` characters, when given); never for an empty `start`. */
 export function promptStarts(whole: string | null | undefined, start: string | null | undefined, limit = Infinity): boolean {
