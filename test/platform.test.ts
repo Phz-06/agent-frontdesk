@@ -310,6 +310,16 @@ function asar(file: string, files: Record<string, Buffer>): void {
   fs.writeFileSync(file, Buffer.concat([prefix, header, ...Object.values(files)]));
 }
 
+test('an archive replaced within one tick of the file clock is read as it is now', (t) => {
+  const dir = temp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'app.asar'), tick = 1796900000;
+  asar(file, { '/package.json': Buffer.from('{}'), '/assets/icon.png': Buffer.alloc(900, 7) }); fs.utimesSync(file, tick, tick);
+  assert.equal(readAsarFile(file, /icon\.png$/)?.data.length, 900);
+  // The new archive carries the old one's modification time, as two writes in one tick do on Windows.
+  asar(file, { '/package.json': Buffer.from('{}') }); fs.utimesSync(file, tick, tick);
+  assert.equal(readAsarFile(file, /icon\.png$/), null);
+});
+
 test("Codex's character is found where the app keeps its page's files: in app.asar, or in webview.asar beside it, the whole sheet", (t) => {
   const dir = temp(); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const whole = Buffer.alloc(900, 7), firstRow = Buffer.alloc(90, 3), app = path.join(dir, 'app.asar');
