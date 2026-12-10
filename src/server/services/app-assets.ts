@@ -8,11 +8,13 @@ import { bag, get, parseJson } from '../../shared/guards.js';
 // Reads one file out of an installed Electron app's app.asar without extracting it,
 // so a desktop app's own artwork is shown from the user's copy and never vendored here.
 interface AsarEntry { path: string; size: number; offset: number }
-interface AsarIndex { mtimeMs: number; base: number; files: AsarEntry[] }
+// `mtimeMs` and `size`: the archive this index was read from. A replaced archive can carry the
+// same modification time (two writes in one tick of the file clock), so its size is compared too.
+interface AsarIndex { mtimeMs: number; size: number; base: number; files: AsarEntry[] }
 const headers = new Map<string, AsarIndex>();
 function asarIndex(archive: string): AsarIndex {
   const stat = fs.statSync(archive), cached = headers.get(archive);
-  if (cached?.mtimeMs === stat.mtimeMs) return cached;
+  if (cached?.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached;
   const fd = fs.openSync(archive, 'r');
   try {
     const prefix = Buffer.alloc(16); fs.readSync(fd, prefix, 0, 16, 0);
@@ -22,7 +24,7 @@ function asarIndex(archive: string): AsarIndex {
     // The archive's header is JSON of nested { files: { <name>: entry } }; an entry with `files` is a folder.
     const walk = (node: unknown, at: string): void => { for (const [name, entry] of Object.entries(bag(get(node, 'files')) || {})) { if (get(entry, 'files')) walk(entry, `${at}/${name}`); else files.push({ path: `${at}/${name}`, size: Number(get(entry, 'size')), offset: Number(get(entry, 'offset')) }); } };
     walk(parseJson(header.toString('utf8')), '');
-    const index = { mtimeMs: stat.mtimeMs, base, files };
+    const index = { mtimeMs: stat.mtimeMs, size: stat.size, base, files };
     headers.set(archive, index);
     return index;
   } finally { fs.closeSync(fd); }
