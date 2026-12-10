@@ -572,6 +572,13 @@ func sendButton(_ key: String) -> AXUIElement? {
   guard let idle = slotIdleName, let slot = find(setting("sendSlot")), !name(slot).isEmpty, name(slot) != idle else { return nil }
   return slot
 }
+// An editor does not read back character for character what it was given. Claude's composer keeps
+// a blank line as an empty paragraph, and its accessibility value leaves one line break out for
+// each run of them ("a\n\nb" reads back "a\nb", seen 2026-12-10: a message with an attached file,
+// which goes on a paragraph of its own, read as never taken). So the box holds the text when both
+// say the same words in the same order. How much white space lies between them is left out, as it
+// is when the message is looked for in the desktop's record (promptKey, src/shared/turn-match.ts).
+func holds(_ box: AXUIElement, _ text: String) -> Bool { value(box).split(whereSeparator: \.isWhitespace) == text.split(whereSeparator: \.isWhitespace) }
 // An editor accepts one of the two ways depending on its state: take whichever makes the field
 // hold the text and the profile's send button appear.
 func fill(_ field: String, _ text: String, ready: String) -> Bool {
@@ -579,7 +586,7 @@ func fill(_ field: String, _ text: String, ready: String) -> Bool {
   for method in 0..<4 {
     guard let box = find(field) else { wait(); continue }
     if method % 2 == 0 { setValue(box, text) } else { insert(box, text) }
-    for _ in 0..<4 { wait(0.2); if let box = find(field), value(box).trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines), sendButton(ready) != nil { return true } }
+    for _ in 0..<4 { wait(0.2); if let box = find(field), holds(box, text), sendButton(ready) != nil { return true } }
   }
   return false
 }

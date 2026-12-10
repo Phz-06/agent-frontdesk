@@ -1646,8 +1646,13 @@ namespace Frontdesk.Driver
         static string StartedAddress() { return Current().Length == 0 ? "" : ShownAddress(); }
         // Whether a box holds text: an empty one reads as its placeholder, which is its name ("Do anything").
         static bool HoldsText(Node box) { string own = (box == null ? "" : box.Value).Trim(); return own.Length > 0 && own != box.Name.Trim(); }
+        // An editor does not read back character for character what it was given (ax-driver.swift's
+        // `holds`: Claude's composer reads a blank line back as one line break fewer, seen on macOS
+        // 2026-12-10). So two texts are the same when they say the same words in the same order; how
+        // much white space lies between them is left out.
+        static bool SameWords(string a, string b) { return (a ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries).SequenceEqual((b ?? "").Split((char[])null, StringSplitOptions.RemoveEmptyEntries)); }
         // Whether `field` reads as `text` (an empty text: as holding none).
-        static bool Holds(string field, string text) { Node now = Find(field); return now != null && (text.Trim().Length == 0 ? !HoldsText(now) : now.Value.Trim() == text.Trim()); }
+        static bool Holds(string field, string text) { Node now = Find(field); return now != null && (text.Trim().Length == 0 ? !HoldsText(now) : SameWords(now.Value, text)); }
         static double Left(DateTime end, double most) { return Math.Max(0, Math.Min(most, (end - ActClock).TotalSeconds)); }
         // Sets `field` to `text` and waits until it reads so. A set the page reports done is sometimes not
         // taken: the box keeps what it held (measured in Codex's ChatGPT mode and Claude's chat mode, in
@@ -1994,7 +1999,7 @@ namespace Frontdesk.Driver
             {
                 Wait(0.2);
                 Node box = Find(SendKey("composer"));
-                if (box != null && box.Value.Trim() == text.Trim()) { send = Find(SendKey("send")); pressed = send != null && Press(send); }
+                if (box != null && SameWords(box.Value, text)) { send = Find(SendKey("send")); pressed = send != null && Press(send); }
             }
             if (!pressed) { Clear(SendKey("composer")); return new[] { "no_send", appName + "没有出现发送按钮" }; }
             Func<bool> gone = () => { Node box = Find(SendKey("composer")); return (box != null && !HoldsText(box)) || Answering(); };
@@ -2004,7 +2009,7 @@ namespace Frontdesk.Driver
             // the same press sent). Pressed once more with the window activated, still off screen, and the
             // foreground held for that press only (as a card's buttons are).
             Node holding = Find(SendKey("composer"));
-            if (Parking.Active && holding != null && holding.Value.Trim() == text.Trim())
+            if (Parking.Active && holding != null && SameWords(holding.Value, text))
             {
                 HoldForeground(true); Activate();
                 // (Activated, the page draws its buttons anew: read again before each press.)
