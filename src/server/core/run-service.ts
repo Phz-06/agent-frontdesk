@@ -18,14 +18,15 @@ export interface RunRecord {
   reconciling: boolean;
   emit: Emit;
 }
-interface QueueItem { id: string; input: SendInput; at: string }
+// `order`: when it was queued, among everything queued in this server's life (its place in the queue).
+interface QueueItem { id: string; input: SendInput; at: string; order: number }
 // What an engine threw on purpose: `fallback: 'queue'` sends a steer to the queue instead.
 const fallbackOf = (err: unknown) => get(err, 'fallback');
 const failure = (message: string, status: number) => Object.assign(new Error(message), { status });
 
 class RunService {
   host: PluginHost; hub: EventHub; active: Map<string, RunRecord>; timeoutMs: number;
-  queues: Map<string, QueueItem[]>; draining: Map<string, boolean>; pollMs: number;
+  queues: Map<string, QueueItem[]>; draining: Map<string, boolean>; pollMs: number; queuedCount = 0;
   constructor(host: PluginHost, hub: EventHub, { timeoutMs = 30 * 60 * 1000 }: { timeoutMs?: number } = {}) {
     this.host = host; this.hub = hub; this.active = new Map(); this.timeoutMs = timeoutMs;
     // Messages waiting for the session's current turn to end, per session (kept in memory).
@@ -123,7 +124,9 @@ class RunService {
     return { status: 'steered' };
   }
   // A queued message can still join the running turn: it leaves the queue only once delivered,
-  // and goes back to its place if the turn still cannot take it.
+  // and goes back to its place if the turn still cannot take it. Its place is before whatever was
+  // queued after it, not the position it was taken from: a message ahead of it may have left the
+  // queue meanwhile (taken back, or sent when the turn ended).
   async steerQueued(engineId: string, id: string, itemId: string): Promise<{ status: string }> {
     const key = this.hub.key(engineId, id), list = this.queues.get(key) || [];
     const index = list.findIndex(item => item.id === itemId);
@@ -135,7 +138,8 @@ class RunService {
     try { return await this.deliver(engineId, id, item.input); }
     catch (err) {
       const back = this.queues.get(key) || [];
-      back.splice(Math.min(index, back.length), 0, item); this.queues.set(key, back); this.hub.pinned.add(key);
+      const later = back.findIndex(other => other.order > item.order);
+      back.splice(later < 0 ? back.length : later, 0, item); this.queues.set(key, back); this.hub.pinned.add(key);
       this.publishQueue(engineId, id);
       if (!this.active.has(key)) setTimeout(() => this.drain(engineId, id), 0).unref?.();
       if (fallbackOf(err) === 'queue') throw failure(`${messageOf(err).replace(/，?消息已排队$/, '')}，消息还在队列里`, 409);
@@ -149,7 +153,7 @@ class RunService {
   enqueue(engineId: string, id: string, input: SendInput): { status: string; id: string } {
     const key = this.hub.key(engineId, id), list = this.queues.get(key) || [];
     if (list.length >= 20) throw failure('排队的消息太多了', 429);
-    const item = { id: randomUUID(), input, at: new Date().toISOString() };
+    const item = { id: randomUUID(), input, at: new Date().toISOString(), order: ++this.queuedCount };
     list.push(item); this.queues.set(key, list); this.hub.pinned.add(key);
     this.publishQueue(engineId, id);
     if (!this.active.has(key)) setTimeout(() => this.drain(engineId, id), 0).unref?.();

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { once } from 'node:events';
 import { EngineEvents } from '../src/server/types.js';
-import { at, bridgeEvent, dig, fake, must, required } from './support.js';
+import { at, bridgeEvent, dig, fake, must, required, withStatus } from './support.js';
 import { errorField, get, list } from '../src/shared/guards.js';
 import { loadConfig } from '../src/server/config.js';
 import type { CodexDesktopIpc, DesktopRequest, LiveThread } from '../src/server/codex-desktop.js';
@@ -302,6 +302,24 @@ test('a queued message can still be steered in, or taken back to edit', async ()
   const taken = service.dequeue('fixture', 'session', b.id);
   assert.equal(taken.prompt, 'two');
   assert.deepEqual(taken.attachments, [{ filename: 'x.png', originalname: 'x.png', mimetype: 'image/png', url: '/uploads/x.png' }]);
+  service.dispose();
+});
+
+test('a queued message the turn refuses goes back before what was queued after it, whatever left the queue meanwhile', async () => {
+  const host = new PluginHost(), engine = provider(), hub = new EventHub(); host.register(engine);
+  engine.read = async () => busyHistory('busy');
+  const service = new RunService(host, hub); service.pollMs = 1000;
+  service.start('fixture', 'session', { prompt: 'first', attachments: [] }); await tick();
+  const [a, b] = ['one', 'two', 'three'].map(prompt => service.enqueue('fixture', 'session', { prompt, attachments: [] }));
+  // The engine has not answered yet when the message ahead of it is taken back to edit.
+  let refuse = (_err: Error) => {};
+  engine.steer = () => new Promise((_resolve, reject) => { refuse = reject; });
+  const asked = service.steerQueued('fixture', 'session', must(b).id);
+  assert.deepEqual(service.queued('fixture', 'session').map(item => item.prompt), ['one', 'three']);
+  service.dequeue('fixture', 'session', must(a).id);
+  refuse(Object.assign(new Error('这一轮没法插进去，消息已排队'), { fallback: 'queue' }));
+  await assert.rejects(asked, withStatus(409));
+  assert.deepEqual(service.queued('fixture', 'session').map(item => item.prompt), ['two', 'three']);
   service.dispose();
 });
 
