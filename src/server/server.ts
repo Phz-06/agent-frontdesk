@@ -25,13 +25,29 @@ import { revealFile, fileManager } from './services/reveal.js';
 import { markTyping } from './core/desktop-automation.js';
 import { arr, errorField, get, list, messageOf, str } from '../shared/guards.js';
 import { sameTurn } from '../shared/turn-match.js';
-import type { BridgeConfig, CreateInput, EnginesResponse, CreateResult, DesktopSettings, Engine, NewControl, SendInput, UnifiedSession, WrapUpCard } from '../shared/contract.js';
+import type { BridgeConfig, CreateInput, EnginesResponse, CreateResult, DesktopSettings, Engine, NewControl, SendInput, SlashCommand, UnifiedSession, WrapUpCard } from '../shared/contract.js';
 
 // The engine a route's :engine names, found once by app.param (express keeps it on the request).
 declare module 'express-serve-static-core' { interface Request { engine?: Engine } }
 const engineOf = (req: Request): Engine => { if (!req.engine) throw Object.assign(new Error('Unknown engine'), { status: 404 }); return req.engine; };
 // What a caught value says, without assuming it is an Error: its status (else `fallback`) and message.
 const statusOf = (err: unknown, fallback = 500): number => Number(errorField(err, 'status')) || fallback;
+const SESSION_ID = /^[\w-]{1,200}$/;
+// The desktop's "/" list as the page gets it: names as typed after "/" (no whitespace), each once
+// (the first wins), short texts on one line, at most 1000 entries.
+const oneLine = (value: unknown, max: number): string => (str(value) || '').replace(/\s+/g, ' ').trim().slice(0, max);
+function slashCommandsOf(answer: unknown): SlashCommand[] {
+  const out: SlashCommand[] = [], seen = new Set<string>();
+  for (const item of list(answer)) {
+    const name = (str(get(item, 'name')) || '').trim().replace(/^\//, '');
+    if (!name || name.length > 200 || /\s/.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    const description = oneLine(get(item, 'description'), 300), argumentHint = oneLine(get(item, 'argumentHint'), 200), section = oneLine(get(item, 'section'), 100);
+    out.push({ name, ...(description ? { description } : {}), ...(argumentHint ? { argumentHint } : {}), ...(section ? { section } : {}) });
+    if (out.length === 1000) break;
+  }
+  return out;
+}
 /** A chat just created here, listed until its engine lists it. */
 type Draft = CreateResult & { engine: string; cwd: string; title: string; updatedAt: string };
 export interface AppOptions { config?: BridgeConfig; host?: PluginHost; hub?: EventHub }
@@ -206,7 +222,7 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
     } catch (err) { next(err); }
   });
   app.param('id', (req, res, next, id: string) => {
-    if (!/^[\w-]{1,200}$/.test(id)) return res.status(400).json({ error: 'Invalid session id' });
+    if (!SESSION_ID.test(id)) return res.status(400).json({ error: 'Invalid session id' });
     next();
   });
   // Engines may mirror a session they cannot safely write to (for example one that
@@ -266,6 +282,16 @@ async function createApp({ config = loadConfig(), host: given, hub = new EventHu
       }
       res.json({ controls: controlsOf(get(result, 'controls')), picked: picked(get(result, 'picked')), settings: settingsOf(get(result, 'settings')) });
     } catch (err) { const controls = errorField(err, 'controls'); res.status(statusOf(err)).json({ error: messageOf(err), controls: controls ? controlsOf(controls) : undefined, picked: picked(errorField(err, 'picked')) }); }
+  });
+  // The engine's "/" menu for the folder a message will run in (`cwd`, absolute, else none) and the
+  // chat (`session`, none for a new chat): capabilities.commands. An engine without one lists nothing.
+  app.get('/api/commands/:engine', async (req, res) => {
+    const engine = engineOf(req), asked = str(req.query['cwd']) || '', session = str(req.query['session']) || '';
+    if (session && !SESSION_ID.test(session)) return res.status(400).json({ error: 'Invalid session id' });
+    if (typeof engine.commands !== 'function') return res.json([]);
+    const cwd = asked.length <= 4096 && !asked.includes('\0') && path.isAbsolute(asked) ? path.normalize(asked) : '';
+    try { res.json(slashCommandsOf(await engine.commands({ cwd, sessionId: session || null }))); }
+    catch (err) { res.status(statusOf(err)).json({ error: messageOf(err) }); }
   });
   app.get('/api/sessions/:engine/:id', async (req, res) => {
     const { engine, id } = req.params, target = engineOf(req);

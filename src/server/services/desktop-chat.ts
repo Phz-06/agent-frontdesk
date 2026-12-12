@@ -154,9 +154,9 @@ async function readPage(reader: DesktopChatReader, session: UnifiedSession, spac
 // The mode's own model and settings apply: nothing picked here goes with these messages.
 // What a chat mode's chats take from the console, as a space's `capabilities` (plugin-contract.md,
 // "桌面版的模式"): no folder, no model, effort or permission picks (the mode's own apply), no
-// attachments or steering. A plugin with a verified stop action can opt in to it.
+// attachments, steering or "/" menu. A plugin with a verified stop action can opt in to it.
 // Every message of a chat mode goes through the desktop's window, which on Windows takes the focus for a moment.
-const CHAT_CAPABILITIES: Readonly<CapabilityFlags> = Object.freeze({ takesFocus: process.platform === 'win32', cwd: false, models: false, reasoning: false, permissions: false, attachments: false, steer: false, interrupt: false, newOptions: false, newSettings: false, cardActions: false });
+const CHAT_CAPABILITIES: Readonly<CapabilityFlags> = Object.freeze({ takesFocus: process.platform === 'win32', cwd: false, models: false, reasoning: false, permissions: false, attachments: false, steer: false, interrupt: false, newOptions: false, newSettings: false, cardActions: false, commands: false });
 // `sidebar`: everything the mode's sidebar lists besides its chats (Codex's ChatGPT mode lists the
 // Codex threads in its Recents too), for sharedTitle.
 export interface ChatModeOptions { automation: DesktopRunner; space: string; list: () => ModeChat[]; sidebar?: () => ReadonlyArray<{ id: string; title: string }>; idFrom?: RegExp | null; waitSeconds?: number; pollMs?: number; awayMs?: number; awayMaxMs?: number; followMs?: number; label?: string; watchVisible?: boolean }

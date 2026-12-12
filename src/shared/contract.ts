@@ -60,6 +60,8 @@ export interface Capabilities {
   takesFocus?: boolean;
   /** true: only a new chat (its first message) is sent that way; the others go by a channel that leaves the focus alone (Codex). The page says so once, at the first new chat. */
   newTakesFocus?: boolean;
+  /** The desktop's composer has a "/" menu: commands() lists it, and send() delivers a message starting "/name" as that command, the way the desktop does. */
+  commands?: boolean;
 }
 /** The flags of Capabilities only: what a desktop mode (space) or a session may narrow. */
 export type CapabilityFlags = { [K in keyof Capabilities as NonNullable<Capabilities[K]> extends boolean ? K : never]?: boolean };
@@ -273,6 +275,18 @@ export interface NewOption { label: string; section?: string; selected?: boolean
 export interface NewControl { kind: 'menu' | 'toggle'; label: string; value: string; options?: NewOption[] }
 export interface NewPick { control: string; option: string }
 export interface NewOptionsResult { controls: NewControl[]; settings?: DesktopSettings; picked?: string[] }
+/** One entry of the desktop composer's "/" menu, in that desktop's words and order. */
+export interface SlashCommand {
+  /** What follows "/" when it is picked ("review", "prompts:draft", "pstack:poteto-mode"): no spaces. */
+  name: string;
+  description?: string;
+  /** What the desktop shows for the arguments after the name (a command file's argument-hint). */
+  argumentHint?: string;
+  /** The menu's section, in the desktop's words ("Commands", "Skills"…); consecutive entries share one. */
+  section?: string;
+}
+/** What commands() is asked for: the folder the chat works in (a new chat's chosen folder), and the chat, if there is one. */
+export interface CommandsInput { cwd: string; sessionId: string | null }
 
 export interface DictationHandlers { language: string; onText(text: string): void; onError(message: string): void; onEnd(): void }
 export interface DictationStream { send(pcm: Uint8Array): void; finish(): void; cancel(): void }
@@ -379,6 +393,8 @@ export interface EngineMethods {
   pickNewOption?(control: string, option: string): Awaitable<NewOptionsResult>;
   pickNewOptions?(picks: NewPick[]): Awaitable<NewOptionsResult>;
   newSettings?(): Awaitable<{ settings?: DesktopSettings }>;
+  /** The composer's "/" menu as the desktop lists it for this folder (capabilities.commands). Read-only and cheap: asked each time the menu opens. */
+  commands?(input: CommandsInput): Awaitable<SlashCommand[]>;
 }
 
 export interface EngineDeclaration {
