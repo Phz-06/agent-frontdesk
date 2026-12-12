@@ -20,11 +20,12 @@ import { DesktopAutomation, throughFullscreen, FULLSCREEN_EVERY_MS, FULLSCREEN_H
 import { CodexProjects } from './services/codex-projects.js';
 import { openLink } from './services/desktop-places.js';
 import { linesOf } from './services/jsonl-tail.js';
+import { commandBody, readCommandFiles, type CommandFile } from './services/slash-commands.js';
 import { UnifiedSession, UnifiedTurn, UnifiedStep, EngineEvents } from './types.js';
 import { arr, bag, errorField, get, isBag, list, messageOf, num, parseJson, str, strOrNull, text } from '../shared/guards.js';
 import type {
   Approval, Attachment, BridgeConfig, CreateInput, CreateResult, DesktopSettings, EngineEmitter, EngineItem,
-  EngineStatus, FileTarget, History, Model, Project, SendInput, TimeValue, Usage, UsageWindow,
+  EngineStatus, FileTarget, History, Model, Project, SendInput, SlashCommand, TimeValue, Usage, UsageWindow,
 } from '../shared/contract.js';
 
 // Reasoning summaries arrive as text or as a list of parts; an empty list means nothing to show.
@@ -537,6 +538,25 @@ class CodexBridge extends EventEmitter {
     if (!result.ok) throw Object.assign(new Error(result.error || '没能读到 Codex 桌面版新建页的模型'), { status: 409 });
     return { settings: shownSettings(get(result, 'shown', 'model'), await this.getModels().catch((): Model[] => [])) };
   }
+  // The desktop's "/" menu: the person's custom prompts (<codex home>/prompts/*.md, top level only), by file name.
+  promptFiles(): CommandFile[] {
+    return readCommandFiles([{ dir: path.join(this.config.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'prompts'), layout: 'files', prefix: 'prompts:' }]);
+  }
+  commands(): SlashCommand[] {
+    return this.promptFiles().map(file => ({ name: file.name, description: file.fields['description'], argumentHint: file.fields['argument-hint'] })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+  // What the desktop's composer sends for "/prompts:<id> rest" (its webview's hI): the prompt's text,
+  // then the rest on a new line. Other text, or an id with no prompt file, is sent unchanged.
+  expandPrompt(text: string): string {
+    const said = text.trim();
+    if (!said.startsWith('/prompts:')) return text;
+    const token = said.split(/\s/, 1)[0] ?? '', prompt = this.promptFiles().find(file => `/${file.name}` === token);
+    if (!prompt) return text;
+    let content: string;
+    try { content = commandBody(prompt.file); } catch { return text; }
+    const rest = said.slice(token.length).trimStart();
+    return rest ? `${content}\n${rest}`.trim() : content || text;
+  }
   // A file from the chat, opened in the desktop: the chat is shown there and its link pressed.
   async openFile(threadId: string, file: FileTarget): Promise<unknown> {
     const state = await this.ui.check();
@@ -604,7 +624,7 @@ class CodexBridge extends EventEmitter {
     let wanted: DesktopFlags;
     try { wanted = await this.desktopSettings(input); } catch (err) { refuse(messageOf(err)); }
     // The desktop's composer takes text; attachments go in as their paths.
-    const message = withAttachments(input.prompt, input.attachments);
+    const message = withAttachments(this.expandPrompt(input.prompt ?? ''), input.attachments);
     const known = new Set(list(get(await this.send('thread/list', { limit: 50 }), 'result', 'data')).map(thread => get(thread, 'id')));
     // With a full-screen program in front, the request waits a while for it to go (throughFullscreen).
     const result = await throughFullscreen(() => this.ui.run(['new', project], { input: message, settings: wanted }), this.held());
@@ -644,7 +664,8 @@ class CodexBridge extends EventEmitter {
       const known = new Set(list(get(thread, 'turns')).map(turn => get(turn, 'id')));
       // A different model or effort is picked in the desktop first.
       await this.pickInDesktop(thread, { model, reasoningEffort }, () => emitter.emit('warning', { message: '前台的程序独占全屏，消息先留在工作台，你离开它后自动发出', retrying: true }));
-      const inputs = this.buildCodexInputs(prompt, attachments);
+      const said = this.expandPrompt(prompt);
+      const inputs = this.buildCodexInputs(said, attachments);
       // After a stopped turn the desktop holds its queue: every queued message shows as paused
       // until the person sends one, so a queued message would wait there (measured on Windows; the
       // desktop's own code, so the Mac's too). The window that owns the chat starts the turn
@@ -653,7 +674,7 @@ class CodexBridge extends EventEmitter {
       if (paused && this.desktop.startTurn) {
         try {
           await this.desktop.startTurn({ threadId, inputs });
-          this.follow(threadId, { prompt, known, emitter });
+          this.follow(threadId, { prompt: said, known, emitter });
           return;
         } catch (err) {
           if (errorField(err, 'code') === 'timeout') throw Object.assign(new Error('Codex 桌面版没有确认开始这一轮，请在桌面版里看一下这条消息有没有发出'), { terminal: true });
@@ -663,7 +684,7 @@ class CodexBridge extends EventEmitter {
       const queued = await this.send('thread/queue/add', { threadId, clientUserMessageId: randomUUID(), input: inputs });
       emitter.queuedId = get(queued, 'result', 'queuedSubmission', 'id');
       await this.wake(threadId);
-      this.follow(threadId, { prompt, known, emitter, paused });
+      this.follow(threadId, { prompt: said, known, emitter, paused });
       // No window started the turn (above), so the desktop holds what was just queued: its own
       // Resume lets the queue go on.
       if (paused) void this.resumeHeld(threadId, emitter);
@@ -864,10 +885,10 @@ class CodexBridge extends EventEmitter {
   // A message for the running turn goes to the desktop window that owns the thread, as its own
   // composer does mid-turn. When no window owns it, the message waits for the turn to end.
   async steerTurn(threadId: string, { prompt = '', attachments }: Partial<SendInput> = {}): Promise<{ via: string }> {
-    const inputs = this.buildCodexInputs(prompt, attachments);
+    const message = this.expandPrompt(prompt), inputs = this.buildCodexInputs(message, attachments);
     try {
       const said = inputs.filter(item => item.type === 'text'), rest = inputs.filter(item => item.type !== 'text');
-      await this.desktop.steer({ threadId, prompt, inputs: [...said, ...rest] });
+      await this.desktop.steer({ threadId, prompt: message, inputs: [...said, ...rest] });
       return { via: 'desktop' };
     } catch (err) {
       if (errorField(err, 'code') === 'timeout') throw Object.assign(new Error('Codex 桌面版没有确认收到这条消息，请在桌面版看一下是否已插入'), { status: 504 });

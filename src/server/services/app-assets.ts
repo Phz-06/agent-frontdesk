@@ -30,15 +30,22 @@ function asarIndex(archive: string): AsarIndex {
   } finally { fs.closeSync(fd); }
 }
 // Of several files the pattern fits, the first; with `largest`, the biggest (an app that ships a
-// picture whole and again as a cut-down copy under the same name: the whole one is wanted).
-function readAsarFile(archive: string, pattern: RegExp, { largest = false }: { largest?: boolean } = {}): { path: string; data: Buffer } | null {
+// picture whole and again as a cut-down copy under the same name: the whole one is wanted); with
+// `contains`, the biggest whose text holds it (an app's code split in chunks: the chunk with that table).
+function readAsarFile(archive: string, pattern: RegExp, { largest = false, contains }: { largest?: boolean; contains?: string } = {}): { path: string; data: Buffer } | null {
   const index = asarIndex(archive);
   const fits = index.files.filter(file => pattern.test(file.path) && Number.isFinite(file.offset));
-  const entry = largest ? fits.reduce<AsarEntry | undefined>((best, file) => (!best || file.size > best.size ? file : best), undefined) : fits[0];
-  if (!entry) return null;
+  const ordered = largest || contains ? [...fits].sort((a, b) => b.size - a.size) : fits;
+  const candidates = contains ? ordered : ordered.slice(0, 1);
+  if (!candidates.length) return null;
   const fd = fs.openSync(archive, 'r');
-  try { const data = Buffer.alloc(entry.size); fs.readSync(fd, data, 0, entry.size, index.base + entry.offset); return { path: entry.path, data }; }
-  finally { fs.closeSync(fd); }
+  try {
+    for (const entry of candidates) {
+      const data = Buffer.alloc(entry.size); fs.readSync(fd, data, 0, entry.size, index.base + entry.offset);
+      if (!contains || data.includes(contains)) return { path: entry.path, data };
+    }
+    return null;
+  } finally { fs.closeSync(fd); }
 }
 // For a plugin's `detect` (is its desktop app on this machine?). Nothing is opened or started.
 /** Where the app an app.asar belongs to may be installed: its bundle ("/Applications/X.app"), and the same bundle in the person's own Applications folder. */

@@ -24,8 +24,8 @@ import { readSqlite } from './services/sqlite-reader.js';
 import { DesktopAutomation, type HelperResult } from './core/desktop-automation.js';
 import { bag, errorField, get, isBag, list, messageOf, parseJson, str, text as asText, type Bag } from '../shared/guards.js';
 import type {
-  Approval, BridgeConfig, CreateInput, CreateResult, DictationHandlers, DictationReady, DictationStream, EngineEmitter, EngineStatus,
-  FileTarget, MediaFile, Model, RecentMessage, SendInput, TimeValue, Usage, UsageWindow, UnifiedStep as Step,
+  Approval, BridgeConfig, CommandsInput, CreateInput, CreateResult, DictationHandlers, DictationReady, DictationStream, EngineEmitter, EngineStatus,
+  FileTarget, MediaFile, Model, RecentMessage, SendInput, SlashCommand, TimeValue, Usage, UsageWindow, UnifiedStep as Step,
 } from '../shared/contract.js';
 
 // Values documented by `agentapi new-conversation --model=<flash_lite|flash|pro|model_id>`.
@@ -36,6 +36,10 @@ const MODEL_ALIASES: Model[] = [
 ];
 const NO_AGENTAPI = '未发现 agentapi，请确认已安装 Antigravity 或设置 AGENTAPI_BIN';
 const NO_LS = '未找到正在运行的 Antigravity。请打开 Antigravity 桌面端后重试。';
+// The desktop refetches its "/" lists once they are five minutes old.
+const SLASH_TTL_MS = 5 * 60 * 1000;
+// `browser` sets up the browser agent in the desktop before it sends; `btw` opens a side chat there.
+const DESKTOP_ONLY = new Set(['browser', 'btw']);
 
 /** A transcript record, or one rewritten from the language server's steps: Antigravity's own fields. */
 export type AgRecord = { readonly [field: string]: unknown };
@@ -45,6 +49,8 @@ interface LsEnv { ANTIGRAVITY_LS_ADDRESS: string; ANTIGRAVITY_CSRF_TOKEN: string
 interface ParsedHistory { key?: string; turns: UnifiedTurn[]; model: string; modelId: unknown }
 interface AgAsk { conversationId: string; index: number; kind: string; body: unknown; command: string; trajectoryId: string }
 type Outcome = { status: string; error?: { message: string } };
+/** A "/" menu entry, and the scope item (ContextScopeItem) the desktop's composer puts in the message for it. */
+interface AgSlash { command: SlashCommand; item: Bag }
 
 // Antigravity records tool arguments as JSON-encoded strings ("\"ls -la\"").
 function decodeArgs(args: unknown): Record<string, unknown> {
@@ -55,6 +61,19 @@ function decodeArgs(args: unknown): Record<string, unknown> {
     decoded[key] = value;
   }
   return decoded;
+}
+const described = (value: unknown): string | undefined => asText(value ?? '').trim() || undefined;
+// A workflow is sent as its recipe and a command as itself, the way the composer turns a pick into an item.
+function workflowEntry(spec: unknown): AgSlash | null {
+  const name = asText(get(spec, 'name') ?? ''), file = asText(get(spec, 'path') ?? '');
+  if (!name) return null;
+  const uri = !file || /^[a-z][\w+.-]*:/i.test(file) ? file : pathToFileURL(file).href;
+  return { command: { name, description: described(get(spec, 'description')) },
+    item: { recipe: { recipeId: file, title: name, description: str(get(spec, 'description')), systemPrompt: str(get(spec, 'content')), uri } } };
+}
+function commandEntry(spec: unknown): AgSlash | null {
+  const info = bag(get(spec, 'info')), name = asText(get(info, 'name') ?? '').replace(/^\//, '');
+  return info && name ? { command: { name, description: described(get(spec, 'description')) }, item: { slashCommand: { info, argumentValues: {} } } } : null;
 }
 function toolOutput(content: unknown): string {
   return String(content || '').replace(/^Created At: .*\n(Completed At: .*\n)?/, '').trim();
@@ -197,6 +216,7 @@ class AntigravityBridge extends EventEmitter {
   ownIds: Set<string>;
   checkouts: Map<string, string>;
   desktop: DesktopAutomation;
+  slash = new Map<string, { at: number; entries: Promise<AgSlash[]> }>();
   constructor(config: AntigravityConfig = loadConfig(), env: NodeJS.ProcessEnv = process.env) {
     super();
     this.home = os.homedir();
@@ -674,6 +694,41 @@ class AntigravityBridge extends EventEmitter {
     return this.catalog?.models || MODEL_ALIASES;
   }
 
+  // The composer's "/" menu, asked of the language server as the desktop asks it: the workspace's
+  // workflows, then the chat's commands (built-in ones and skills). A new chat has no cascade yet, so
+  // its commands are asked for the folder and a model (the server refuses without one).
+  slashCommands({ cwd, sessionId }: CommandsInput): Promise<AgSlash[]> {
+    const key = sessionId || cwd, cached = this.slash.get(key);
+    if (cached && Date.now() - cached.at < SLASH_TTL_MS) return cached.entries;
+    const entries = (async () => {
+      const workspaceUris = cwd ? [pathToFileURL(cwd).href] : [];
+      const model = sessionId ? '' : (await this.getModels())[0]?.id;
+      const [workflows, commands] = await Promise.all([
+        this.ls('GetAllWorkflows', { workspaceUris }),
+        this.ls('GetSlashCommands', sessionId ? { cascadeId: sessionId } : { workspaceUris, cascadeConfig: { plannerConfig: { requestedModel: { model } } } }),
+      ]);
+      return [...list(get(workflows, 'workflows')).map(workflowEntry), ...list(get(commands, 'commands')).map(commandEntry)]
+        .filter((entry): entry is AgSlash => !!entry && !DESKTOP_ONLY.has(entry.command.name));
+    })();
+    for (const [old, { at }] of this.slash) if (Date.now() - at >= SLASH_TTL_MS) this.slash.delete(old);
+    this.slash.set(key, { at: Date.now(), entries });
+    entries.catch(() => { if (this.slash.get(key)?.entries === entries) this.slash.delete(key); });
+    return entries;
+  }
+  async commands(input: CommandsInput): Promise<SlashCommand[]> {
+    try { return (await this.slashCommands(input)).map(entry => entry.command); } catch { return []; }
+  }
+  // A message starting with a listed name goes in as a pick from the menu does: its item, then the
+  // rest of the text. Anything else is text.
+  async itemsOf(conversationId: string, message: string | undefined, cwd?: string): Promise<unknown[]> {
+    const token = /^\/(\S+)/.exec(message ?? '');
+    if (!message || !token) return [{ text: message }];
+    const listed = await this.slashCommands({ cwd: cwd ?? workspaceOf(this.row(conversationId)?.['workspace_uris']), sessionId: conversationId }).catch((): AgSlash[] => []);
+    const hit = listed.find(entry => entry.command.name === token[1]), rest = message.slice(token[0].length);
+    if (!hit) return [{ text: message }];
+    return rest.trim() ? [{ item: hit.item }, { text: rest }] : [{ item: hit.item }];
+  }
+
   // The desktop's channel takes text: attachments go in as the shared notes (core/attachments.ts).
   buildAgyPrompt(prompt: string | undefined, attachments: SendInput['attachments'] | undefined): string | undefined {
     return attachments?.length ? withAttachments(prompt, attachments) : prompt;
@@ -705,10 +760,10 @@ class AntigravityBridge extends EventEmitter {
   // `steer`: join the running turn at its next model call; when the agent is idle the message is
   // taken at once all the same. `model`: one the person picked in the console, by the desktop's
   // id; it rides in the message's own config, as a pick in the desktop's menu does.
-  async sendUserMessage(conversationId: string, message: string | undefined, { steer = false, model = '' }: { steer?: boolean; model?: string } = {}): Promise<void> {
+  async sendUserMessage(conversationId: string, message: string | undefined, { steer = false, model = '', cwd }: { steer?: boolean; model?: string; cwd?: string } = {}): Promise<void> {
     if (!this.binPath || !this.lsEnv()) throw Object.assign(new Error(this.sendBlockedReason() || NO_LS), { status: 503 });
     if (model && !/^MODEL_[A-Z0-9_]+$/.test(model)) throw Object.assign(new Error('Antigravity 桌面端现在没有提供这个模型，消息没有发出'), { status: 400 });
-    const body = { cascadeId: conversationId, items: [{ text: message }], messageOrigin: 'AGENT_MESSAGE_ORIGIN_IDE',
+    const body = { cascadeId: conversationId, items: await this.itemsOf(conversationId, message, cwd), messageOrigin: 'AGENT_MESSAGE_ORIGIN_IDE',
       ...(steer ? { deliveryStrategy: 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION' } : {}),
       ...(model ? { cascadeConfig: { plannerConfig: { requestedModel: { model } } } } : {}) };
     try { await this.ls('SendUserCascadeMessage', body, { timeout: 30000 }); }
@@ -720,7 +775,7 @@ class AntigravityBridge extends EventEmitter {
   }
 
   row(conversationId: string): Bag | null {
-    try { return readSqlite(this.dbPath, 'SELECT not_fully_idle, step_count, last_user_input_step_index FROM conversation_summaries WHERE conversation_id = ? LIMIT 1', [conversationId])[0] || null; }
+    try { return readSqlite(this.dbPath, 'SELECT not_fully_idle, step_count, last_user_input_step_index, workspace_uris FROM conversation_summaries WHERE conversation_id = ? LIMIT 1', [conversationId])[0] || null; }
     catch { return null; }
   }
 
@@ -868,7 +923,7 @@ class AntigravityBridge extends EventEmitter {
       if (!cascadeId) throw new Error('Antigravity 未返回会话 ID');
       const id = String(cascadeId);
       this.ownIds.add(id);
-      await this.sendUserMessage(id, this.buildAgyPrompt(prompt, attachments), { model: wanted });
+      await this.sendUserMessage(id, this.buildAgyPrompt(prompt, attachments), { model: wanted, cwd });
       return { id, engine: 'antigravity', started: true, cwd };
     }
     const args = ['new-conversation'];

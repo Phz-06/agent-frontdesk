@@ -1,6 +1,9 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { ClaudeBridge, PERMISSION_MODES } from '../claude-bridge.js';
+import { claudeCommands } from '../claude-commands.js';
 import { ClaudeChats, type ClaudeChat, type ClaudeChatProject } from '../services/claude-chats.js';
 import { UnifiedSession } from '../types.js';
 import { ChatMode, CHAT_CAPABILITIES, type ModeChat } from '../services/desktop-chat.js';
@@ -149,7 +152,9 @@ export const setup: PluginSetup = ({ config = {}, registerEngine, registerAsset 
       // Environment is "This computer" (newFolder, the desktop's own names).
       createRequiresPrompt: true, newOptions: true, openFile: true, showInDesktop: true, newFolder: { control: 'Folder', via: { control: 'Environment', option: 'This computer' } },
       // Every message goes through the desktop's window, which on Windows takes the focus for a moment (uia-driver.cs).
-      takesFocus: process.platform === 'win32' },
+      takesFocus: process.platform === 'win32',
+      // A picked command is sent as typed: the desktop's composer hands "/name args" to Claude Code.
+      commands: true },
     status: () => bridge.getStatus(), models: () => bridge.getModels(), usage: () => bridge.getUsage(),
     dictate: options => bridge.dictate(options), dictationReady: () => bridge.dictationReady(),
     list: async () => { const { projects } = chatSessions(); return [...await bridge.list(), ...mode.chats().map(chat => asSession(chat, projects))]; },
@@ -179,6 +184,7 @@ export const setup: PluginSetup = ({ config = {}, registerEngine, registerAsset 
     steer: (id, input) => { if (isChat(id)) throw Object.assign(new Error(chatOnly), { fallback: 'queue' }); return bridge.steer(id, input); },
     sendNow: id => bridge.sendNow(id),
     blocked: id => (id && isChat(id) ? '' : bridge.sendBlockedReason(id)),
+    commands: ({ cwd }) => claudeCommands({ claudeHome: config.claudeHome || path.join(os.homedir(), '.claude'), appAsar: APP_ASAR }, cwd),
   });
   return () => { bridge.dispose(); for (const dispose of disposers) dispose(); };
 };

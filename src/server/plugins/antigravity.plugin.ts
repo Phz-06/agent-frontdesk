@@ -42,7 +42,7 @@ export const setup: PluginSetup = ({ config, registerEngine }) => {
       // agent waits on the person for (a permission, its own question) is answered from a card in the chat.
       // Its window is driven only to take the person to a chat, or to a file in one (Accessibility on
       // macOS, UI Automation on Windows).
-      cwd: true, approvals: true, openFile: true, showInDesktop: true },
+      cwd: true, approvals: true, openFile: true, showInDesktop: true, commands: true },
     usage: () => bridge.getUsage(),
     dictate: options => bridge.dictate(options), dictationReady: () => bridge.dictationReady(),
     status: () => bridge.getStatus(), models: () => bridge.getModels(),
@@ -62,6 +62,8 @@ export const setup: PluginSetup = ({ config, registerEngine }) => {
     media: (id, key) => bridge.media(id, key),
     send: (id, input) => bridge.sendMessage({ ...input, conversationId: id }),
     blocked: () => bridge.sendBlockedReason(),
+    // A message starting with a listed name is sent as that pick (AntigravityBridge.itemsOf).
+    commands: input => bridge.commands(input),
   });
   return () => { bridge.dispose(); for (const dispose of disposers) dispose(); };
 };

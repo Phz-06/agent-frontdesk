@@ -81,7 +81,7 @@ export const setup: PluginSetup = ({ config, registerEngine, registerAsset }) =>
       // The New chat page's own model and effort, read from it: a new chat's menus start on them.
       newSettings: true, openFile: true, showInDesktop: true,
       // A new chat is made in the desktop's window, which on Windows takes the focus for a moment (uia-driver.cs); other messages go by its queue and IPC.
-      newTakesFocus: process.platform === 'win32' },
+      newTakesFocus: process.platform === 'win32', commands: true },
     // How the Codex desktop writes a conversation (plugin-contract.md, "对话的样子"): the work folds
     // under "Worked for …" ("Working for …" live, "You stopped after …"), tool runs are named by kind,
     // code blocks have a header, a turn's edits end in a diff card, and no times are shown.
@@ -106,6 +106,8 @@ export const setup: PluginSetup = ({ config, registerEngine, registerAsset }) =>
     // What the desktop waits on the person for (its question, a command, a file change) is a card
     // in the chat, answered through the window that owns the thread.
     decide: (id, decision) => bridge.decide(id, decision),
+    // Its custom prompts; a picked one is expanded on the way to the desktop, as its composer does (CodexBridge.expandPrompt).
+    commands: () => bridge.commands(),
   });
   return () => bridge.dispose();
 };
