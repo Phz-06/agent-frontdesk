@@ -15,6 +15,7 @@ import { renderSidebar, projectChoices, repoKey, SidebarPrefs, clampSidebarWidth
 import { avatarSvg, newAvatarSeed } from './js/avatar.js';
 import './js/diagrams.js';
 import { NewOptions } from './js/new-options.js';
+import { slashMenu } from './js/slash-menu.js';
 import { agentRows, newAgentsView, AVATAR_TYPES, AVATAR_MAX_BYTES } from './js/agents.js';
 import { referenceChoices, insertReference, referenceMeta } from './js/references.js';
 import { fileActions, actionButtons, filePopover } from './js/file-actions.js';
@@ -448,6 +449,7 @@ function saveDraft() {
   drafts.set(currentKey(), { text: $('prompt').value, attachments: state.attachments, picks: { model: picked('model') || '', effort: picked('effort') || '' }, selectionStart: $('prompt').selectionStart, selectionEnd: $('prompt').selectionEnd });
 }
 function restoreDraft() {
+  slash.close();
   const draft = drafts.get(currentKey());
   $('prompt').value = draft.text || ''; state.attachments = draft.attachments || [];
   // Picks belong to the chat they were made in; only a person's own picks come back with the draft.
@@ -566,6 +568,7 @@ function renderControls() {
   const source = state.dictation?.label || voice.label;
   $('dictate').title = dictating ? t('结束语音输入') : voice.label ? `${t('语音输入 ·')} ${voice.label}` : `${t('语音输入不可用：')}${voice.why}`;
   $('prompt').disabled = !!blocked || state.loading || !state.ready || state.creating;
+  if ($('prompt').disabled) slash.close();
   $('model').disabled = !!blocked || !(state.models[state.engine] || []).length || !capsOf().models;
   // No models to pick from: say why where the engine's usage says (Claude: its CLI is not signed in).
   const why = (state.models[state.engine] || []).length ? '' : state.usage[state.engine]?.reason || '';
@@ -591,6 +594,17 @@ const newOptions = new NewOptions({ onChange: () => renderNewOptions() });
 // now, when it reports them (null: not known, so the menus name no model of their own).
 const newSettings = () => !state.session && newOptions.engine === state.engine ? newOptions.settings : null;
 let chatKit: { sync(): void } | null = null;
+// The composer's "/" menu lists the agent's commands for the folder the message will run in: the
+// open chat's, else the one the new chat will start in ('' from newTarget is the default folder).
+const slash = slashMenu($('prompt'), $('composer'), {
+  label: t('命令'),
+  source: () => {
+    if (!state.engine || !capsOf().commands) return null;
+    const target = state.session ? null : newTarget();
+    const cwd = state.session ? state.session.cwd || '' : target ? target.cwd || state.defaultCwd : capsOf().newOptions ? newOptions.target?.cwd || '' : '';
+    return { engine: state.engine, cwd, sessionId: state.session?.id ?? null };
+  },
+});
 function renderNewOptions() {
   // Drawn by emptyView() for engines with new-chat choices; absent otherwise.
   const box = document.getElementById('new-options');
@@ -1052,6 +1066,7 @@ $('session-search').addEventListener('input', renderSessionList);
 // the open chat stays open only if it is in that mode.
 function pickSpace(id: string): void {
   if (id === spaceId()) return;
+  slash.close();
   sidePrefs.setSpace(state.engine, id);
   const spaces = spacesOf(engine());
   if (state.session && !isInSpace(state.session, spaces, id)) switchEngine(state.engine, { restore: false });
@@ -1128,6 +1143,7 @@ $('composer').addEventListener('submit', sendMessage);
 $('stop').addEventListener('click', stop);
 $('prompt').addEventListener('input', () => { $('prompt').style.height = 'auto'; $('prompt').style.height = `${Math.min(200, $('prompt').scrollHeight)}px`; saveDraft(); renderControls(); });
 $('prompt').addEventListener('keydown', event => {
+  if (slash.keydown(event)) return;
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendMessage(); }
   else if (event.key === 'Tab' && !event.shiftKey && state.store.active && !$('queue').hidden && !$('queue').disabled) { event.preventDefault(); sendMessage(null, true); }
 });

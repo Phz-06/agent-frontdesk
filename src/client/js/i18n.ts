@@ -109,7 +109,7 @@ const EN: Record<string, string> = {
   '添加附件': 'Attach files', '添加文件或图片': 'Add files or photos', '待发送附件': 'Attachments', '松开以添加附件': 'Drop files to attach', '移除': 'Remove', '{n} 个附件': '{n} attached',
   '每条消息最多添加 10 个附件': 'You can attach up to 10 files per message', '上传失败': 'Upload failed', '正在上传附件…': 'Uploading…',
   '桌面端默认模型': 'Desktop default', '选择下一次任务的模型': 'Model for your next message', '使用引擎自身的默认模型': "Uses this AI's default model", '桌面端设置': 'Same as desktop',
-  '推理强度': 'Reasoning effort', '权限模式': 'Permission mode', '停止任务': 'Stop', '任务在对应桌面引擎中执行': 'Runs in the desktop app', 'Enter 发送 · Shift Enter 换行': 'Enter to send · Shift+Enter for a new line',
+  '推理强度': 'Reasoning effort', '权限模式': 'Permission mode', '命令': 'Commands', '停止任务': 'Stop', '任务在对应桌面引擎中执行': 'Runs in the desktop app', 'Enter 发送 · Shift Enter 换行': 'Enter to send · Shift+Enter for a new line',
   '插入正在执行的这一轮（Enter）': 'Send into the current turn (Enter)', '排队，这一轮结束后发送（Enter）': 'Queue for after this turn (Enter)', '排队，这一轮结束后发送': 'Queue for after this turn',
   '排队：这一轮结束后发送（Tab）': 'Queue for after this turn (Tab)', '排队中的消息': 'Queued messages', '排队中': 'Queued', '桌面版': 'Desktop', '立即发送这条消息': 'Send this message now', '立即发送': 'Send now',
   '插入正在执行的这一轮': 'Send into the current turn', '插入': 'Send now', '编辑这条排队消息': 'Edit queued message', '编辑：放回输入框': 'Edit in the composer', '取消这条排队消息': 'Remove from queue',

@@ -1,7 +1,7 @@
 import { EngineEvents } from '../src/server/types.js';
 import { fake } from './support.js';
 import { loadConfig } from '../src/server/config.js';
-import type { Character, History, UnifiedSession, UnifiedStep, UnifiedTurn } from '../src/shared/contract.js';
+import type { Character, History, SlashCommand, UnifiedSession, UnifiedStep, UnifiedTurn } from '../src/shared/contract.js';
 import { PluginHost } from '../src/server/core/plugin-host.js';
 import { createApp } from '../src/server/server.js';
 import { desktopCard } from '../src/server/core/presentation.js';
@@ -13,6 +13,35 @@ const FACES: Record<string, Character | undefined> = {
   claude: { kind: 'image', url: '/assets/characters/claude.svg', pixelated: true },
   antigravity: { kind: 'image', url: '/assets/characters/antigravity.svg', standIn: true },
 };
+// The composer's "/" lists of the two agents that have one, each in two sections (Antigravity has none).
+const COMMANDS: Record<string, SlashCommand[] | undefined> = {
+  claude: [
+    { section: 'Commands', name: 'compact', argumentHint: '[instructions]', description: 'Clear conversation history but keep a summary in context' },
+    { section: 'Commands', name: 'clear', description: 'Clear conversation history and free up context' },
+    { section: 'Commands', name: 'context', description: 'Visualize current context usage as a colored grid' },
+    { section: 'Commands', name: 'init', description: 'Initialize a new CLAUDE.md file with codebase documentation' },
+    { section: 'Commands', name: 'review', argumentHint: '[pr]', description: 'Review a pull request' },
+    { section: 'Commands', name: 'security-review', description: 'Complete a security review of the pending changes on the current branch' },
+    { section: 'Skills', name: 'pstack:poteto-mode', description: "poteto's agent style for concise, detailed responses and verified work" },
+    { section: 'Skills', name: 'unslop', argumentHint: '[screen or path]', description: 'Turns vibecoded, AI-looking UI into a designed interface with its own character' },
+    { section: 'Skills', name: 'preview', argumentHint: '[url]', description: 'Launch the app and take a screenshot of the change' },
+    { section: 'Skills', name: 'simplify', description: 'Review the changed code for reuse and simplification, then apply the fixes' },
+  ],
+  codex: [
+    { section: 'Commands', name: 'review', description: 'Review my current changes and find issues' },
+    { section: 'Commands', name: 'model', description: 'Choose what model and reasoning effort to use' },
+    { section: 'Commands', name: 'compact', description: 'Summarize the conversation to prevent hitting the context limit' },
+    { section: 'Commands', name: 'diff', description: 'Show git diff, including untracked files' },
+    { section: 'Commands', name: 'mention', argumentHint: '[file]', description: 'Mention a file' },
+    { section: 'Commands', name: 'status', description: 'Show the session configuration and token usage' },
+    { section: 'Prompts', name: 'prompts:draft', argumentHint: '[topic]', description: 'Draft a design note' },
+    { section: 'Prompts', name: 'prompts:release-notes', argumentHint: '[version]', description: 'Write release notes from the merged pull requests' },
+    { section: 'Prompts', name: 'prompts:triage', description: 'Sort new issues by area' },
+  ],
+};
+// A project with a long "/" list (200 entries), for scrolling and timing the menu: start a new chat in this folder.
+const MANY_FOLDER = '/workspace/many-commands', WORDS = ['review', 'release', 'refactor', 'render', 'deploy', 'debug', 'design', 'draft', 'test', 'trace'];
+const MANY: SlashCommand[] = Array.from({ length: 200 }, (_, n) => ({ section: n < 100 ? 'Commands' : 'Skills', name: `${WORDS[n % WORDS.length]}-${String(n).padStart(3, '0')}`, argumentHint: n % 3 ? undefined : '[target]', description: `Stand-in command ${n} that ${WORDS[(n * 7) % WORDS.length]}s the current branch and reports back` }));
 for (const [index, id, label, prefix, accent] of [[0, 'codex', 'Codex', 'CX', '#5B7BFA'], [1, 'claude', 'Claude', 'CL', '#D97757'], [2, 'antigravity', 'Antigravity', 'AG', '#4285F4']] as const) {
   const face = FACES[id], identity = { id, label, priority: index + 1, accent, ...(face ? { character: face } : {}) };
   const sessions: UnifiedSession[] = [
@@ -25,7 +54,8 @@ for (const [index, id, label, prefix, accent] of [[0, 'codex', 'Codex', 'CX', '#
   ], steps: [fake<UnifiedStep>({ id: 'command', type: 'command', detail: 'npm test', output: 'Acceptance checks passed', durationMs: 1024, status: 'completed' })], artifacts: [{ path: '/workspace/agent-frontdesk/docs/quick-switch.md', title: '快捷工作台验收记录', summary: '草稿保留、执行状态与未读提醒' }] })];
   const running = new Map<string, EngineEvents>();
   // Each is a plugin (so the page can switch it on and off); Antigravity plays the one whose desktop app is not on this machine.
-  host.add({ ...identity, detect: () => ({ installed: id !== 'antigravity' }) }, ({ registerEngine }) => { registerEngine({ ...identity, prefix, capabilities: { attachments: true, cwd: true, interrupt: true, showInDesktop: id === 'claude' },
+  const commands = COMMANDS[id];
+  host.add({ ...identity, detect: () => ({ installed: id !== 'antigravity' }) }, ({ registerEngine }) => { registerEngine({ ...identity, prefix, capabilities: { attachments: true, cwd: true, interrupt: true, showInDesktop: id === 'claude', commands: !!commands },
     status: async () => ({ connected: true }), models: async () => [], list: async () => sessions.map(session => ({ ...session })),
     usage: async () => index === 0 ? { available: true, windows: [{ id: 'primary', usedPercent: 34, remainingPercent: 66, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, { id: 'secondary', usedPercent: 50, remainingPercent: 50, windowMinutes: 10080 }] } : { available: false, reason: '验收样例：此引擎未公开额度' },
     read: async sessionId => fake<History>({ session: sessions.find(session => session.id === sessionId) || null, turns: sessionId === 'acceptance' ? history : [] }),
@@ -63,6 +93,8 @@ for (const [index, id, label, prefix, accent] of [[0, 'codex', 'Codex', 'CX', '#
       running.set(sessionId, emitter); return emitter;
     }, interrupt: async sessionId => running.get(sessionId)?.emit('interrupt'),
     ...(id === 'claude' ? { show: async (sessionId: string) => { console.log(`show in desktop: ${sessionId}`); } } : {}),
+    // Logged, so a run can count how often the page asks.
+    ...(commands ? { commands: ({ cwd, sessionId }: { cwd: string; sessionId: string | null }) => { console.log(`commands: ${id} ${cwd || '-'} ${sessionId || '-'}`); return cwd === MANY_FOLDER ? MANY : commands; } } : {}),
   }); });
 }
 createApp({ host, config: { ...loadConfig(), uploadsDir: '/private/tmp/agent-frontdesk-preview-uploads', exportsDir: '/private/tmp/agent-frontdesk-preview-exports', settingsFile: process.env.BRIDGE_SETTINGS_FILE || '/private/tmp/agent-frontdesk-preview-settings.json', defaultCwd: '/workspace/agent-frontdesk' } }).then(context => {
