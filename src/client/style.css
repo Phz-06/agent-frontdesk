@@ -548,7 +548,7 @@ select {
 .assistant-message {
   font-size:15px;
   line-height:1.85;
-  overflow-wrap:anywhere
+  overflow-wrap:break-word
 }
 
 .assistant-message p {
@@ -622,7 +622,8 @@ select {
 .assistant-message th,.assistant-message td {
   border-bottom:1px solid var(--border);
   padding:8px 12px;
-  text-align:left
+  text-align:left;
+  vertical-align:top
 }
 
 .assistant-message img {

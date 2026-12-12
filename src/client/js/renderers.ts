@@ -401,6 +401,23 @@ function renderMarkdown(text: string): string {
   }
   return html;
 }
+// A table sizes each column from the widest piece of it that cannot break. Words stay whole, so a
+// path or address with no space in it would set its column's width alone: it may break after its
+// separators instead.
+const LONG_RUN = /(\S{20,})/, AFTER_SEPARATOR = /(?<=[/?&=_.])(?=[^/?&=_.])/;
+function breakLongRuns(cell: Element): void {
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT), texts: Text[] = [];
+  while (walker.nextNode()) texts.push(walker.currentNode as Text);
+  for (const node of texts) {
+    if (!LONG_RUN.test(node.data)) continue;
+    const pieces = document.createDocumentFragment();
+    node.data.split(LONG_RUN).forEach((piece, index) => {
+      if (index % 2 === 0) { if (piece) pieces.append(piece); return; }
+      piece.split(AFTER_SEPARATOR).forEach((part, at) => { if (at) pieces.append(document.createElement('wbr')); pieces.append(part); });
+    });
+    node.replaceWith(pieces);
+  }
+}
 function drawMarkdown(text: string): string {
   setUpMarked();
   const html = DOMPurify.sanitize(marked.parse(emphasizeCjk(closeFences(text)), { gfm: true, breaks: false, async: false }), {
@@ -430,6 +447,7 @@ function drawMarkdown(text: string): string {
     const target = filePathOf(code.textContent);
     if (target) { const link = fileLink(target, ''); code.replaceWith(link); link.append(code); }
   }
+  for (const cell of template.content.querySelectorAll('th, td')) breakLongRuns(cell);
   // Diagram blocks become placeholders that diagrams.ts draws; the source stays as the fallback.
   for (const code of template.content.querySelectorAll('pre > code.language-mermaid')) {
     const figure = document.createElement('figure'); figure.className = 'md-diagram';
