@@ -878,6 +878,16 @@ test('a link to a folder or an extensionless file is a file link; bare inline co
   for (const code of ['npm test', 'origin/main', 'claude/link-parsing', '/api/activity', 'thread/start', 'console.warn', 'v1.2', '1/2.5', 'github.com/me/repo', 'javascript:alert(1)', '~', '~/', '/']) assert.equal(filePathOf(code), '', code);
 });
 
+test('a file named in any script is a file link, as the desktops draw it', async () => {
+  Reflect.set(globalThis, 'window', Reflect.get(globalThis, 'window') || {});
+  const { filePathOf } = await import('../src/client/js/renderers.js');
+  for (const path of ['00_路线图_先看这个.md', '讲义/01_依赖分析.md', '/Users/me/课程/讲义.md', 'notes/café.md', 'notes/café.md', 'ノート/メモ.txt:12', '~/문서/', 'docs/Ünïcode-名前.tsx']) {
+    assert.equal(filePathOf(path, { link: path.endsWith('/') }), path, path);
+  }
+  // Words with CJK punctuation or no path shape are still code.
+  for (const code of ['依赖分析、LDG、DOALL', '变量分类', 'OpenMP 读程序', '分支/主线']) assert.equal(filePathOf(code), '', code);
+});
+
 test('a Codex writing block is read up to its closing ::: (a fence inside it does not close it)', async () => {
   Reflect.set(globalThis, 'window', Reflect.get(globalThis, 'window') || {});
   const { writingBlock } = await import('../src/client/js/renderers.js');

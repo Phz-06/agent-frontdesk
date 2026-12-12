@@ -120,10 +120,11 @@ export function emphasizeCjk(text: unknown): string {
 //   dotfile (`video/.gitignore`), or
 // - it is an absolute path on this machine (`/Users/…`, `/private/tmp/…`, `~/…`), of any shape.
 // So `origin/main`, `/api/activity` or `thread/start` stay code, and a bare folder (`docs/`) too.
+// Names may be written in any script (`讲义/00_路线图.md`), as the desktops link them.
 const FILE_EXT = /\.(c|cc|cpp|cs|css|csv|cjs|go|h|hpp|html?|ini|java|jsx?|json|kt|lock|log|m|md|mdx|mjs|php|py|rb|rs|scss|sh|sql|svelte|svg|swift|toml|tsx?|txt|vue|xml|ya?ml|zsh|png|jpe?g|gif|webp)$/i;
-const PATH_SHAPE = /^(~\/|\/|[a-zA-Z]:\/|\.{1,2}\/)?[\w@.+-]+(\/[\w@.+-]+)*\/?$/;
+const PATH_SHAPE = /^(~\/|\/|[a-zA-Z]:\/|\.{1,2}\/)?[\p{L}\p{M}\p{N}_@.+-]+(\/[\p{L}\p{M}\p{N}_@.+-]+)*\/?$/u;
 const LOCAL_ROOT = /^(~\/|[a-zA-Z]:\/|\/(Users|Volumes|Applications|Library|private|tmp|var|opt|etc|home)\/)./;
-const PATH_FILE = /\/(\.[\w-]+|[\w@+-][\w@.+-]*\.(?=[a-z0-9]*[a-z])[a-z0-9]{1,8})$/i;
+const PATH_FILE = /\/(\.[\p{L}\p{M}\p{N}_-]+|[\p{L}\p{M}\p{N}_@+-][\p{L}\p{M}\p{N}_@.+-]*\.(?=[a-z0-9]*[a-z])[a-z0-9]{1,8})$/iu;
 const decodeSafe = (s: string) => { try { return decodeURIComponent(s); } catch { return s; } };
 export function filePathOf(value: unknown, { link = false } = {}): string {
   const raw = String(value || '').trim();
