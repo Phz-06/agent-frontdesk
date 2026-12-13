@@ -555,6 +555,106 @@ test('Claude: a message the desktop prefixed with system reminders still starts 
   assert.deepEqual(turns.map(turn => turn.userPrompt), ['first', '实测停止']);
 });
 
+// A slash command as the desktop records it in the person's place, and a local command's output.
+const command = (uuid: string, body: string, extra: object = {}) => ({ type: 'user', uuid, timestamp: '2026-11-08T10:05:00Z', message: { role: 'user', content: body }, ...extra });
+const commandOutput = (uuid: string, stdout: string, timestamp: string, parentUuid: string) => ({ type: 'system', subtype: 'local_command', uuid, parentUuid, timestamp, level: 'info', content: `<local-command-stdout>${stdout}</local-command-stdout>` });
+const caveat = (uuid: string) => ({ type: 'user', uuid, isMeta: true, message: { role: 'user', content: '<local-command-caveat>The command below was run directly.</local-command-caveat>' } });
+const stopHook = (timestamp: string) => ({ type: 'system', subtype: 'stop_hook_summary', timestamp });
+
+test('Claude: a slash command the person ran is their message, and a local command\'s output is its reply', () => {
+  const skill = command('k1', '<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>  the diff\n</command-args>', { turnOrigin: 'human', origin: { kind: 'human' } });
+  const skillText = human('k2', 'Base directory for this skill: /skills/review', { isMeta: true });
+  const recap = command('r1', '<command-name>/recap</command-name>\n            <command-message>recap</command-message>\n            <command-args></command-args>', { rowSource: 'local' });
+  const upToRecap = [
+    human('u0', 'first'), say('a0', 'one'), stopHook('2026-11-08T10:01:00Z'),
+    skill, skillText, say('a1', 'Reviewed.'), stopHook('2026-11-08T10:04:00Z'),
+    caveat('c1'), recap,
+  ];
+  const recapped = [...upToRecap, commandOutput('o1', 'Summary so far.', '2026-11-08T10:05:04Z', 'r1')];
+  // Older desktops wrote a model-menu change as "/model" (its output a user message of its own) and
+  // some commands without the person's mark: no one typed them, and they leave the turn before alone.
+  const unmarked = [
+    command('m1', '<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>opus</command-args>'), command('m2', '<local-command-stdout>Set model to opus</local-command-stdout>'),
+    command('m3', '<command-name>/autocompact</command-name>\n<command-message>autocompact</command-message>\n<command-args></command-args>'), commandOutput('m4', 'Auto-compact on.', '2026-11-08T10:06:00Z', 'm3'),
+  ];
+  const turns = buildTurns([...recapped, ...unmarked, human('u2', 'thanks')], 's');
+  assert.deepEqual(turns.map(turn => turn.userPrompt), ['first', '/review the diff', '/recap', 'thanks']);
+  const review = at(turns, 1), local = at(turns, 2);
+  assert.deepEqual(review.messages.map(m => m.text), ['Reviewed.'], 'the skill text is not the person\'s and not a reply');
+  assert.equal(review.statusEvidence, 'stop_hook');
+  assert.deepEqual(local.messages.map(m => [m.text, m.phase]), [['Summary so far.', 'final_answer']]);
+  assert.deepEqual(local.timeline, [{ kind: 'message', id: 'o1' }]);
+  assert.equal(local.assistantReply, 'Summary so far.');
+  assert.deepEqual([local.status, local.statusEvidence, local.completedAt], ['completed', 'local_command', '2026-11-08T10:05:04Z']);
+  assert.doesNotMatch(JSON.stringify(turns), /Base directory|run directly|command-name|local-command/);
+
+  // Whose message it is follows the same rules as typed text.
+  assert.equal(isHumanPrompt(recap), true);
+  assert.equal(isHumanPrompt(skill), true);
+  assert.equal(isHumanPrompt({ ...recap, isMeta: true }), false);
+  assert.equal(isHumanPrompt({ ...recap, isSidechain: true }), false);
+  assert.equal(isHumanPrompt({ ...skill, turnOrigin: 'scheduled' }), false);
+  assert.equal(isHumanPrompt({ ...skill, turnOrigin: undefined, origin: { kind: 'task' } }), false);
+  // Other text the CLI puts in the user's place is still not the person's.
+  for (const injected of ['<local-command-stdout>Set model to opus</local-command-stdout>', '<command-message>review</command-message>', '<bash-input>ls</bash-input>', '<task-notification>done</task-notification>', '<system-reminder>x</system-reminder>']) assert.equal(isHumanPrompt(human('i', injected)), false, injected);
+
+  // A local command ends its turn with its output, whether or not the desktop's index moved its
+  // turn edge: until then the chat is running, after it it is not.
+  const frame = { latestUserFrameAt: Date.parse('2026-11-08T10:05:00Z'), lastTurnEdgeAt: Date.parse('2026-11-08T10:04:00Z') };
+  const written = (records: object[], at: string) => ({ turns: buildTurns(records, 's'), mtimeMs: Date.parse(at), writtenAt: Date.parse(at), lastStop: 'end_turn' });
+  assert.equal(sessionRunning(frame, written(upToRecap, '2026-11-08T10:05:00Z'), Date.parse('2026-11-08T10:05:02Z')), true);
+  assert.equal(sessionRunning(frame, written(recapped, '2026-11-08T10:05:04Z'), Date.parse('2026-11-08T10:05:05Z')), false);
+});
+
+test('Claude: a slash command sent from the console is followed to its end: a local command\'s output, a skill\'s reply', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-home-'));
+  const indexDir = path.join(home, 'Library/Application Support/Claude/claude-code-sessions/acct/org');
+  const project = path.join(home, '.claude/projects/-work');
+  fs.mkdirSync(indexDir, { recursive: true }); fs.mkdirSync(project, { recursive: true });
+  const indexFile = path.join(indexDir, 'local_r1.json'), transcript = path.join(project, 'r-1.jsonl');
+  const index = (extra: object) => fs.writeFileSync(indexFile, JSON.stringify({ sessionId: 'local_r1', cliSessionId: 'r-1', cwd: '/work', title: '命令', lastTurnEdgeAt: 10, latestUserFrameAt: 5, ...extra }));
+  index({});
+  fs.writeFileSync(transcript, [human('u0', 'earlier'), say('a0', 'earlier reply'), stopHook('2026-11-08T10:01:00Z')].map(r => JSON.stringify(r)).join('\n') + '\n');
+  const append = (records: object[]) => fs.appendFileSync(transcript, records.map(r => JSON.stringify(r)).join('\n') + '\n');
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const desktop = fake<ClaudeDesktop>({
+    check: async () => ({ available: true }),
+    async send(_meta, text) {
+      const at = Date.now();
+      // The index records the person's frame and never moves its turn edge: the transcript ends the run.
+      setTimeout(() => { append([{ type: 'queue-operation', operation: 'enqueue', timestamp: iso(at), content: text }, { type: 'queue-operation', operation: 'dequeue', timestamp: iso(at) }, caveat('c1'), { ...command('x1', `<command-name>${text}</command-name>\n  <command-message>${text.slice(1)}</command-message>\n  <command-args></command-args>`, { rowSource: 'local' }), timestamp: iso(at) }]); index({ latestUserFrameAt: at }); }, 50);
+      setTimeout(() => append([commandOutput('o1', 'Summary so far.', iso(at + 300), 'x1')]), 300);
+      return { ok: true };
+    },
+  });
+  const bridge = new ClaudeBridge({ home, env: {}, bin: '/bin/claude-test', desktop });
+  bridge.spawnCli = () => { throw new Error('the CLI must not run'); };
+  const run = bridge.sendMessage('r-1', { prompt: '/recap' }), replies: unknown[] = [];
+  run.on('item_completed', (data: unknown) => replies.push([dig(data, 'item', 'text'), dig(data, 'item', 'phase')]));
+  assert.equal(get((await completion(run)).turn, 'status'), 'completed');
+  assert.equal(run.turnId, 'x1', 'the run is the command the desktop wrote');
+  assert.deepEqual(replies.at(-1), ['Summary so far.', 'final_answer']);
+  assert.equal(bridge.runs.size, 0);
+  const history = bridge.read('r-1');
+  assert.deepEqual([history.turns.at(-1)?.userPrompt, history.turns.at(-1)?.status, history.session?.status], ['/recap', 'completed', 'idle']);
+
+  // A skill sent while the desktop still runs a turn joins it; the run follows the command it sent,
+  // not a prompt that lands first.
+  desktop.send = async () => ({ ok: false, code: 'busy', error: '这个会话正在 Claude 桌面版里运行' });
+  desktop.steer = async (_meta, text) => {
+    const at = Date.now();
+    setTimeout(() => { append([{ ...human(`o${at}`, 'someone else'), timestamp: iso(at) }, say('a5', 'the earlier turn'), stopHook(iso(at + 5)), { ...command('k1', `<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>${text.replace('/review ', '')}</command-args>`, { turnOrigin: 'human', origin: { kind: 'human' } }), timestamp: iso(at + 10) }, human('k2', 'Base directory for this skill: /skills/review', { isMeta: true }), say('a6', 'Reviewed.'), stopHook(iso(at + 20))]); index({ latestUserFrameAt: at + 10, lastTurnEdgeAt: at + 100 }); }, 50);
+    return { ok: true };
+  };
+  const skill = bridge.sendMessage('r-1', { prompt: '/review the diff' }), said: unknown[] = [];
+  skill.on('item_completed', (data: unknown) => said.push(dig(data, 'item', 'text')));
+  assert.equal(get((await completion(skill)).turn, 'status'), 'completed');
+  assert.equal(skill.turnId, 'k1');
+  assert.deepEqual([...new Set(said)], ['Reviewed.']);
+  bridge.dispose();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test('Claude: progress notes the desktop shows in place of thinking are what Claude says', () => {
   const think = (uuid: string, thinking: string, thinkingDisplay: string | undefined) => ({ type: 'assistant', uuid, thinkingDisplay, message: { content: [{ type: 'thinking', thinking, signature: 'x' }] } });
   const records = [human('u', 'go'), think('t0', '', 'updates'), think('t1', '找到原因了，现在去修。', 'updates'), think('t2', 'private reasoning', undefined), say('a', 'done')];

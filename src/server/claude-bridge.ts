@@ -152,9 +152,18 @@ const commandTyped = (said: string): string => {
 const typedText = (content: unknown, command = false): string => (typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter((block: unknown) => get(block, 'type') === 'text').map((block: unknown) => asText(get(block, 'text') || '')) : [])
   .map(said => said.replace(REMINDER, '').trim()).map(said => command ? commandTyped(said) : said).filter(said => said && !INJECTED.test(said)).join('\n');
 // What the person typed in a record of theirs. A slash command they sent (a skill's, a plugin's)
-// is theirs like any message, and the record's origin says so; one the CLI answers itself
-// (/model, /context) is written without that origin and is nobody's message.
-const typedOf = (record: unknown): string => typedText(get(record, 'message', 'content'), get(record, 'origin', 'kind') === 'human');
+// is theirs like any message, and the record's origin says so. One Claude Code runs itself
+// (/recap, /context) is the person's too: the desktop marks it as their local row, and its output
+// follows (commandOutput). Older desktops wrote a model-menu change as "/model" with neither mark:
+// nobody typed it, so it is no one's message.
+const typedOf = (record: unknown): string => typedText(get(record, 'message', 'content'), get(record, 'origin', 'kind') === 'human' || get(record, 'rowSource') === 'local');
+// What a local command printed (one Claude Code runs itself, without the model), as the record
+// written right after it: the command's reply and the end of its turn. Null for any other record.
+const OUTPUT = /<local-command-(stdout|stderr)>([\s\S]*?)<\/local-command-\1>/g;
+function commandOutput(record: unknown): string | null {
+  if (get(record, 'type') !== 'system' || get(record, 'subtype') !== 'local_command') return null;
+  return [...asText(get(record, 'content') || '').matchAll(OUTPUT)].map(match => (match[2] || '').trim()).filter(Boolean).join('\n');
+}
 // A turn starts only with what a person typed (in the desktop app or sent through the SDK).
 function isHumanPrompt(record: unknown): boolean {
   if (get(record, 'type') !== 'user' || get(record, 'isMeta') || get(record, 'isSidechain') || get(record, 'isCompactSummary') || get(record, 'isVisibleInTranscriptOnly')) return false;
@@ -269,6 +278,12 @@ function buildTurns(records: readonly unknown[], sessionId: string): UnifiedTurn
     if (!turn) continue;
     const current: UnifiedTurn = turn;
     const add = (step: UnifiedStep) => { current.steps.push(step); current.timeline.push({ kind: 'activity', id: step.id }); };
+    const output = get(record, 'parentUuid') === current.id ? commandOutput(record) : null;
+    if (output !== null) {
+      if (output) { const id = uuid || randomUUID(); current.messages.push({ id, text: output, at: timeOf(get(record, 'timestamp')) }); current.timeline.push({ kind: 'message', id }); }
+      close('completed', 'local_command', get(record, 'timestamp'));
+      continue;
+    }
     // A background command's end: the desktop lists it as "finished a background task".
     // It arrives as its own message, or queued while Claude was busy.
     const notice = type === 'user' ? textOf(content) : type === 'attachment' && get(record, 'attachment', 'type') === 'queued_command' ? String(get(record, 'attachment', 'prompt') || '') : '';
@@ -1141,12 +1156,14 @@ class ClaudeBridge {
               finish('completed'); return;
             }
             const interrupted = type === 'user' && /\[Request interrupted by user/.test(textOf(get(record, 'message', 'content')));
+            const local = commandOutput(record) !== null && get(record, 'parentUuid') === emitter.turnId;
             if (interrupted) run.interrupted = true;
             if (type === 'assistant') run.stopReason = get(record, 'message', 'stop_reason') ?? null;
-            if (type === 'assistant' || type === 'user') handle(record);
-            // The transcript's own end of the turn (stop hooks ran, or the person stopped it). A
-            // stop hook can still make Claude go on, so it counts once nothing follows it.
-            if (interrupted || (type === 'system' && get(record, 'subtype') === 'stop_hook_summary')) run.endedAt = Date.now();
+            if (type === 'assistant' || type === 'user' || local) handle(record);
+            // The transcript's own end of the turn (stop hooks ran, a local command printed its
+            // output, or the person stopped it). A stop hook can still make Claude go on, so it
+            // counts once nothing follows it.
+            if (interrupted || local || (type === 'system' && get(record, 'subtype') === 'stop_hook_summary')) run.endedAt = Date.now();
             else if (type === 'assistant' || type === 'user') run.endedAt = 0;
           }
         }
@@ -1325,18 +1342,20 @@ function createStreamHandler(sessionId: string, run: StreamRun): (message: unkno
   const { emitter } = run;
   const toolNames = new Map<string, string>();
   const finalize = () => { if (run.lastMessage) emitter.emit('item_completed', { item: { type: 'agentMessage', id: run.lastMessage.id, text: run.lastMessage.text, phase: 'final_answer' } }); };
+  // A reply: shown as it comes, and the turn's final answer if nothing follows it.
+  const reply = (id: string, text: string) => { run.lastMessage = { id, text }; emitter.emit('item_completed', { item: { type: 'agentMessage', id, text, phase: 'commentary' } }); };
   return message => {
     const type = get(message, 'type'), uuid = get(message, 'uuid');
+    // What a local command printed is its reply.
+    const output = commandOutput(message);
+    if (output) { reply(asText(uuid), output); return; }
     if (type === 'system' && get(message, 'subtype') === 'init' && get(message, 'session_id')) emitter.turnId = emitter.turnId || null;
     if (type === 'assistant') {
       const blocks = list(get(message, 'message', 'content'));
       for (const [index, block] of blocks.entries()) {
         const said = asText(get(block, 'text')).trim(), note = progressNote(message, block);
         if (get(block, 'type') === 'text' && said) {
-          const id = blocks.length > 1 ? `${uuid}:${index}` : asText(uuid || `${get(message, 'message', 'id')}:${index}`);
-          if (run.lastMessage && run.lastMessage.id !== id) run.lastMessage = null;
-          run.lastMessage = { id, text: said };
-          emitter.emit('item_completed', { item: { type: 'agentMessage', id, text: said, phase: 'commentary' } });
+          reply(blocks.length > 1 ? `${uuid}:${index}` : asText(uuid || `${get(message, 'message', 'id')}:${index}`), said);
         } else if (note) {
           const id = blocks.length > 1 ? `${uuid}:${index}` : asText(uuid);
           emitter.emit('item_completed', { item: { type: 'agentMessage', id, text: note, phase: 'commentary' } });
