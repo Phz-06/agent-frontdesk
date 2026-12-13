@@ -165,16 +165,12 @@
     },
     "chatPanel": {
       "role": "AXGroup",
-      "class": "epitaxy-chat-panel"
-    },
-    "composerDock": {
-      "role": "AXGroup",
-      "class": "group/approval-dock"
+      "class": "tiles-shell"
     },
     "composerBox": {
       "role": "AXGroup",
       "class": "rounded-composer",
-      "inside": "composerDock"
+      "inside": "chatPanel"
     },
     "transcript": [
       {
@@ -244,11 +240,17 @@
     },
     "newChat": [
       {
-        "role": "AXButton",
+        "roles": [
+          "AXButton",
+          "AXLink"
+        ],
         "keys": "Meta+n"
       },
       {
-        "role": "AXButton",
+        "roles": [
+          "AXButton",
+          "AXLink"
+        ],
         "name": "New"
       }
     ],
@@ -259,7 +261,7 @@
       },
       {
         "role": "AXPopUpButton",
-        "inside": "composerDock",
+        "inside": "chatPanel",
         "index": -3
       }
     ],

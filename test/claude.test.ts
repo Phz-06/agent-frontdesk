@@ -1648,7 +1648,7 @@ test('Claude: a session is told apart from another of the same title by the addr
   assert.match(driver, /if let last = afterExit \{ afterExit = nil; last\(\) \}/);
   // A side chat open beside the session has a composer and a Send of its own: the ways that go by
   // a name look only inside the session's own panel.
-  assert.deepEqual(profile.locators.chatPanel, { role: 'AXGroup', class: 'epitaxy-chat-panel' });
+  assert.deepEqual(profile.locators.chatPanel, { role: 'AXGroup', class: 'tiles-shell' });
   for (const key of ['composer', 'send', 'stop']) assert.equal(profile.locators[key].at(-1).inside, 'chatPanel', `${key} by its name`);
   // With the screen locked there is no window to read: said at once, by `check` and by every command.
   assert.match(driver, /if args\.first == "check" \{ out\(\["ok": true, "trusted": AXIsProcessTrusted\(\), "running": app != nil, "locked": screenLocked\(\)\]\) \}/);
