@@ -130,7 +130,7 @@
         "AXButton",
         "AXPopUpButton"
       ],
-      "class": "group/label",
+      "class": "sb-fold",
       "inside": "sidebar"
     },
     "chatPane": [
@@ -149,7 +149,7 @@
     },
     "menuPopup": {
       "role": "AXGroup",
-      "class": "group/menu-popup"
+      "named": true
     },
     "pageTitle": {
       "role": "AXHeading",
@@ -170,6 +170,11 @@
     "composerBox": {
       "role": "AXGroup",
       "class": "rounded-composer",
+      "inside": "chatPanel"
+    },
+    "composerRow": {
+      "role": "AXGroup",
+      "class": "@container",
       "inside": "chatPanel"
     },
     "transcript": [
@@ -261,8 +266,14 @@
       },
       {
         "role": "AXPopUpButton",
-        "inside": "chatPanel",
-        "index": -3
+        "inside": "composerRow",
+        "index": 0
+      },
+      {
+        "role": "AXPopUpButton",
+        "inside": "newPage",
+        "after": "composer",
+        "index": 2
       }
     ],
     "spaceSwitch": [

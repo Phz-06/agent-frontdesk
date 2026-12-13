@@ -1529,7 +1529,7 @@ test('controls are found by what the desktop\'s language does not change, their 
   // Claude keeps a closed menu's rows on the page, still declaring their numbers (the models' "1"
   // next to the modes' "1"): a row taken by its place is taken from the menu that was opened, the
   // box the page names after its button, and from nowhere when that box is not found.
-  assert.deepEqual(claude.menuPopup, { role: 'AXGroup', class: 'group/menu-popup' });
+  assert.deepEqual(claude.menuPopup, { role: 'AXGroup', named: true });
   assert.match(driver, /guard let own = opener\.map\(name\), !own\.isEmpty, let box = findAll\("menuPopup"\)\.first\(where: \{ name\(\$0\) == own \}\) else \{ return \[\] \}/);
   for (const use of [/menuRows\(modelMenu\(\)\)\.filter\(opensSubmenu\)/, /return menuRows\(own\)/, /let rows = menuRows\(modeMenu\(\)\)\n\s+guard let place = modes\.firstIndex/]) assert.match(flowOf('claude'), use);
   // No flow tells a button by the word "Model" any more.
@@ -1638,7 +1638,7 @@ test('Claude: a session is told apart from another of the same title by the addr
   assert.match(driver, /for name in findAll\("sessionSections"\)\.filter\(\{ !expanded\(\$0\) \}\)\.map\(label\) \{/);
   assert.match(driver, /let found = byRows\(\) \|\| unfolded\(\)\n\s+if let open = heading\(\), expanded\(open\) \{ press\(open\)/);
   assert.match(windows, /foreach \(string name in FindAll\("sessionSections"\)\.Where\(n => !Expanded\(n\)\)/);
-  assert.deepEqual(profile.locators.sessionSections, { roles: ['AXButton', 'AXPopUpButton'], class: 'group/label', inside: 'sidebar' });
+  assert.deepEqual(profile.locators.sessionSections, { roles: ['AXButton', 'AXPopUpButton'], class: 'sb-fold', inside: 'sidebar' });
   // A sidebar folded away holds no rows, no New button and no mode switch: opened first, folded again after.
   assert.deepEqual(profile.locators.sidebarToggle, { role: 'AXButton', keys: 'Meta+b', inside: 'sidebar' });
   assert.deepEqual(profile.locators.sidebarBody, { role: 'AXGroup', class: 'dframe-sidebar-body' });
